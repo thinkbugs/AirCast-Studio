@@ -1,182 +1,183 @@
 # AirCast Studio
 
-<p>
-  <img alt="version" src="https://img.shields.io/badge/version-1.1.1-2f6feb?style=flat-square">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-lightgrey?style=flat-square">
-  <img alt="stack" src="https://img.shields.io/badge/built%20with-Tauri%202%20%2B%20Rust-005f87?style=flat-square">
-  <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square">
-</p>
+Windows 上的专业级 AirPlay / DLNA **发送端**。独立项目，与 `D:\codeX\meeting`（HORIZON 会议白板启动器，接收端）不共享代码，只共享协议。
 
-> 一台 Windows 电脑同时做**投屏发送端**和**投屏接收端**：把屏幕推给 AirPlay / DLNA 设备，也接收 AirPlay 镜像、浏览器画面和 DLNA 投放，并自带批注与局域网文件传送。
->
-> A professional AirPlay / DLNA **sender *and* receiver** for Windows — screen mirroring, media casting, in-session annotation and LAN file transfer, with no server, no account and nothing leaving your network.
+> 产品名由 AeroSend 更名为 **AirCast Studio**。协议标识（SDP 会话名、`Server: AeroSend/1.0`、防火墙规则名）与包名 `aerosend` 保持不变，避免同一台机器上出现两套身份或重复的防火墙规则。
 
-产品前身为 AeroSend，现更名为 **AirCast Studio**。协议层的稳定标识（SDP 会话名、`Server: AeroSend/1.0`、防火墙规则名、包名 `aerosend`）刻意保持不变，避免同一台机器上出现两套身份或重复的防火墙规则。
-
-截至 1.1.1，实现源码与逐轮验证记录发布在 [thinkbugs/AeroSend](https://github.com/thinkbugs/AeroSend)（本产品更名前的仓库）；本页面承载产品介绍与文档。
-
----
-
-## 亮点
-
-| | |
-| --- | --- |
-| **双向** | 既是 AirPlay 2 / AirPlay 1 / RAOP 发送端，也是 AirPlay 接收端、DLNA DMR 渲染器、浏览器投屏落地端——一台机器能投出去，也能收进来。 |
-| **纯局域网** | 全部链路在本地网络内完成：mDNS / SSDP 发现，RTSP / SOAP / WebSocket 传输，内置 HTTP 媒体服务器供流。无云端、无账号、无第三方 SDK。 |
-| **自己实现协议** | 采集（DXGI Desktop Duplication）→ 编码（x264 / NVENC / QSV）→ 加密（AES-128-CTR、ChaCha20-Poly1305）→ 分帧发送，全部在 Rust 侧；前端只通过 83 个 Tauri 命令访问协议层。 |
-| **画面 + 声音 + 批注** | 镜像会话内可带音频（AirPlay 2 走 ALAC、AirPlay 1 走 AAC-LC、RAOP 走 L16），批注层是独立的全屏透明置顶窗口，墨迹随屏幕一起编码送出，不加第二条链路。 |
-| **收端也能上扩展屏** | 接收画面可放到指定显示器（全屏无边框置顶），DLNA 视频用独立的原生播放窗口，跟随所选显示器。 |
-| **文件传送** | SnapDrop 兼容的传送页与 `POST /upload`：手机扫码即传，两台装了本产品的电脑通过 mDNS 互认后可直接互发文件。 |
+技术栈：Tauri 2 + React 18 + Vite 6 + Rust（采集/编码/协议全在 Rust 侧）。
 
 ## 界面
 
-| 投屏（发送端） | 设备发现 |
+| 投屏 | 设备 |
 | --- | --- |
 | ![投屏](docs/shots/ui-cast.jpg) | ![设备](docs/shots/ui-devices.jpg) |
 
-| 媒体投屏（DLNA） | 接收（本机作为接收端） |
+| 媒体 | 设置 · 扩展屏 |
 | --- | --- |
-| ![媒体](docs/shots/dlna-cast-page.png) | ![接收](docs/shots/ui-receiver.jpg) |
+| ![媒体](docs/shots/ui-media.jpg) | ![设置](docs/shots/ui-settings.jpg) |
 
-| AirPlay 配对码 | 批注层 |
+| 接收（本机作为 AirPlay 接收端） | 文件传送 |
 | --- | --- |
-| ![配对](docs/shots/pairing-code.png) | ![批注](docs/shots/annotation-on-extended-screen.jpg) |
+| ![接收](docs/shots/ui-receiver.jpg) | ![文件](docs/shots/ui-files.jpg) |
 
-| 文件传送 | 设置 · 扩展屏 |
+| 批注层（全屏透明叠加） | 侧栏批注控制 |
 | --- | --- |
-| ![文件](docs/shots/ui-files.jpg) | ![设置](docs/shots/ui-settings.jpg) |
-
-界面文案为中文；协议与采集的深层错误（RTSP 状态码、DXGI / ffmpeg 报错）保留英文原文，便于和日志与上游文档对照。
+| ![批注](docs/shots/annotation-overlay.png) | ![批注侧栏](docs/shots/annotation-sidebar.png) |
 
 ## 能力
 
-| 模块 | 说明 |
-| --- | --- |
-| 设备发现 | mDNS `_airplay._tcp` / `_raop._tcp`（发送端）、SSDP（DLNA）。扫描不到时可手填 `ip` 或 `ip:port`。 |
-| 屏幕镜像 | AirPlay 2：pair-setup / pair-verify（Ed25519 + HAP）→ FairPlay → `SETUP`（plist）→ AES-128-CTR 视频流。采集为 DXGI Desktop Duplication，编码 x264（zerolatency）/ NVENC / QSV，`Auto` 选择**真正能打开**的编码器。 |
-| 镜像音频 | 同一会话内的 stream 96，按握手实际协商结果分派两种方言：AirPlay 2（macOS / AppleTV 系）= WASAPI loopback → ALAC verbatim（352 采样/包）→ ChaCha20-Poly1305，含周期 announce 与 `0xd5 → 0xd6` 重传应答；AirPlay 1（UxPlay 系）= AAC-LC（1024 采样/包）→ RTP + AES-128-CBC，control 口每 3 s 做 RTP↔NTP 同步。 |
-| 系统音频 | RAOP 扬声器通道：WASAPI loopback → s16be → L16（PT 96，44.1 kHz 立体声，明文，352 帧/包），带 RTCP SR 与 `SETUP` 要求的 control / timing 端口。 |
-| 媒体投屏（DLNA / UPnP AV） | 视频、图片、音乐三类都能投：SSDP 找渲染器 → SOAP 控制（DIDL 按类型给出 `videoItem` / `imageItem.photo` / `audioItem.musicTrack`）+ 内置 HTTP 媒体服务器（Range / 206 / 416 / HEAD），地址自带扩展名，只看 URL 认类型的接收端也能工作；播放进度、时长、音量都从设备读回，界面不自造时钟。 |
-| AirPlay 接收 | 本机作为接收端：mDNS 广播、RTSP、pair-verify、FairPlay、镜像 TCP；H.264 交给 WebCodecs 解码，RAOP 音频直接出声。 |
-| DLNA 渲染器接收 | 内置 DMR：SSDP 应答 + 设备描述 + AVTransport / RenderingControl SOAP；投放的视频在独立原生播放窗口解码，可跟随所选显示器，双击隐藏。 |
-| 浏览器投屏接收 | 固定端口 `ws://<host>:9407/stream` 的 RFC 6455 通道，接收浏览器侧 WebCodecs 编码后的 H.264 access unit，自动开接收墙并解码显示。 |
-| 批注 / 标注 | 独立全屏透明置顶窗口（第二个 webview 文档），7 工具 × 6 色 × 3 笔宽 + 撤销 / 清空；Lock 走 `WS_EX_TRANSPARENT` 鼠标穿透；导出 PNG 走 Windows 原生保存框。 |
-| 扩展屏投屏（虚拟显示器） | 把桌面延伸到一块虚拟显示器，只投这块屏，主屏可以继续操作；驱动由设置页校验 SHA-256 后安装，可启停与改分辨率。 |
-| 局域网文件传送 | SnapDrop 兼容页面与 `POST /upload`；二维码扫码即用，手机文件中继到本机；两台本产品的电脑通过 mDNS `_aircast._tcp` 互发现、互发文件；保存目录、设备名与端口可配。 |
-| 托盘与设置 | 双击托盘恢复窗口；`settings.json` 写入-改名原子落盘；「关于」页支持检查更新。 |
+| 模块 | 状态 | 说明 |
+| --- | --- | --- |
+| 设备发现 | ✅ | mDNS `_airplay._tcp` / `_raop._tcp`，扫描不到时可手填 `ip` 或 `ip:port` |
+| 屏幕镜像 | ✅ | AirPlay 2：pair-verify → FairPlay → SETUP(plist) → AES-128-CTR 视频流；DXGI Desktop Duplication → x264（zerolatency）/ NVENC / QSV |
+| 镜像音频 | ✅ | 镜像会话内的 stream 96，两种方言按协商结果分派：AirPlay 2（macOS/AppleTV）= WASAPI loopback → s16le → ALAC verbatim（352 采样/包）→ ChaCha20-Poly1305，边界与周期 announce（PTP `0xd7` / NTP `0xd4`），并应答接收端的 `0xd5` 重传请求；AirPlay 1（UxPlay 系）= AAC-LC（1024 采样/包）→ RTP + AES-128-CBC，独立 control socket 每 3 s 发 RTP↔NTP 同步包 |
+| 系统音频 | ✅ | RAOP 扬声器通道：WASAPI loopback → s16be → L16（PT 96，44.1 kHz 立体声，明文，352 帧/包）；同时带 RTCP SR 和 SETUP 要求的 control/timing 端口 |
+| 媒体投屏（DLNA/UPnP AV） | ✅ | 视频、图片、音乐三类都能投：SSDP 发现渲染器 → SOAP 控制（DIDL 按类型给出 `videoItem`/`imageItem.photo`/`audioItem.musicTrack`）+ 内置 HTTP 媒体服务器（地址自带扩展名，只看 URL 的接收端也能认出类型），接收端自己拉流、自己计时 |
+| 批注 / 标注 | ✅ | 独立全屏透明置顶窗口（第二个 webview 文档），7 工具 × 6 色 × 3 笔宽 + undo/clear；Lock 走 `WS_EX_TRANSPARENT` 鼠标穿透；墨迹由桌面复制器随屏幕一起送出去，不加第二条编码链路；导出 PNG 走 Windows 原生保存框 |
+| AirPlay 接收 | ✅ | 本机作为接收端：mDNS 广播、RTSP、pair-verify、FairPlay、镜像 TCP；H.264 交给 WebCodecs 解码；RAOP 音频直接出声，镜像音频只统计（既无 AAC-ELD/AAC-LC 解码器，也无 ALAC 解码器） |
+| 局域网文件传送 | ✅ | SnapDrop 兼容传送页与 /upload 接口：扫码即用，手机把文件中继到本机或直接 POST；两台装了 AirCast Studio 的电脑通过 mDNS 互相发现，可互发文件；保存目录、设备名与端口可配 |
+| 托盘、设置持久化 | ✅ | 双击托盘恢复窗口；`settings.json` 写入-改名原子落盘 |
 
-## 网络与端口
+## 数据链路
 
-第一次运行请在 Windows 防火墙里放行专用网络（应用会自动引导，规则名仍是 `AeroSend`）。
-
-| 用途 | 传输 / 端口 |
-| --- | --- |
-| 设备发现（发送端） | mDNS UDP 5353（`_airplay._tcp` / `_raop._tcp`）、SSDP UDP 1900 |
-| AirPlay 控制 | RTSP TCP 5000 |
-| AirPlay 媒体 | `SETUP` 协商的临时端口（UDP / TCP） |
-| DLNA 媒体供流（发送端） | 内置 HTTP 服务器，临时端口，地址形如 `/m/{id}.{ext}` |
-| AirPlay 接收 | RTSP TCP 5000（被占用时回退临时端口） |
-| DLNA 渲染器接收 | TCP 8290（设备描述与 SOAP 控制） |
-| 浏览器投屏接收 | TCP 9407（WebSocket `/stream`） |
-| 局域网文件传送 | TCP 7878（SnapDrop 页面 / `POST /upload` / WS 中继）、mDNS `_aircast._tcp` |
-
-## 工作原理
-
-**AirPlay 2 镜像**
+**AirPlay 2 镜像（`_airplay._tcp` 且带 `pk`）**
 
 ```
 DXGI duplication ──► encoder (x264 zerolatency / NVENC / QSV) ──► access units ──► AVCC ──► 密封 ──► TCP 数据口
 WASAPI loopback  ──► ffmpeg 重采样/下混 ──► 音频帧 ──► 密封 ──► UDP 数据口（+ control 口 announce / 重传应答）
                                                                                           │
-RTSP  GET /info → pair-setup → pair-verify → fp-setup ×2 → SETUP(stream 96 + 110) → RECORD ┘
+RTSP  GET /info → pair-setup → pair-verify → fp-setup ×2 → SETUP(stream 96 + stream 110) → RECORD ──┘
 ```
 
-编码输出队列上限 `MAX_BACKLOG_FRAMES = 6`——超帧丢弃，而不是堆积延迟。
+背压：编码输出队列 `MAX_BACKLOG_FRAMES = 6`，超帧丢弃而不是堆积延迟。
 
-**DLNA 媒体投屏**
+stream 96 在两种接收端上是**两套字节**，按握手实际协商的结果分派（`stream/mirror.rs`）：
+
+- **AirPlay 2**（macOS 原生接收端、AppleTV）：`ct=2` 声明 ALAC verbatim，352 采样/包，帧内不带 frame-size 字段；
+  每包用 pair-verify 共享密钥前 32 字节做 ChaCha20-Poly1305，nonce 由包序号小端填进 `[4..6]`，AAD 取 RTP 头
+  `[4..12]`，密文后附 8 字节 nonce。发送口与 announce 口都是 SETUP 里我们自己绑定并上报的那一对。边界包置 marker，
+  并先发 `0xd7`（PTP，28 字节，纳秒 + timeline）或 `0xd4`（NTP，20 字节，32.32 时钟）announce，此后每 900 ms
+  （NTP 会话 250 ms）重复一次；`latencyMin` 取 250 ms——浅值（100 ms）下接收端保持收包却不出声。
+  接收端在音频 control 口发 `0xd5` 请求重传，本端以 `0xd6` + **原始包字节**应答（保留最近 512 包）。
+- **AirPlay 1**（UxPlay 系等按协商值分派的接收端）：FairPlay `ekey`/`eiv` + AAC-LC，每包 1024 采样，
+  AES-128-CBC 每包从 `eiv` 重置、只加密整块（尾块与 12 字节 RTP 头明文），独立 control 口每 3 s 收一次
+  RTP↔NTP 同步包（没有同步包这类接收端不取音频）。Apple 原厂发送端在该流上用 AAC-ELD，本机 ffmpeg 没有
+  AAC-ELD 编码器，因此这条路径协商为 AAC-LC，见「已知限制」。
+
+**RAOP 音频（`_raop._tcp` 扬声器）**
+
+```
+WASAPI loopback ──► ffmpeg 重采样 ──► s16be L16（352 帧/包） ──► RTP :44.1kHz ──┐
+                                                                                 ├─► 接收端
+RTSP  OPTIONS → ANNOUNCE(SDP: L16/PT96) → SETUP → RECORD → … → TEARDOWN ◄────────┘
+                                          │
+                                          └─ 带 client_port / control_port / timing_port；RTCP SR 发往接收端 control_port
+```
+
+`_raop._tcp` 是 AirPlay 的扬声器服务，只承载音频，所以这条通道不发视频；屏幕镜像走上面的 AirPlay 2 通道。`pk` 是判断依据：带 Ed25519 身份广播的设备才能做 pair-verify。
+
+**媒体投屏（DLNA/UPnP AV）**
 
 ```
 SSDP M-SEARCH ─► 渲染器 ─► GET 设备描述 ─► 解析 3 个 service control URL
                                               │
 本地文件 ─► 内置 HTTP 媒体服务器(206/Range/416/HEAD) ◄── SetAVTransportURI(DIDL) ─► AVTransport
 URL 直投 ─► 不经本地服务器                                              Play/Pause/Stop/Seek(REL_TIME)
+                                                                        RenderingControl Set/GetVolume
+                                                                        ConnectionManager GetProtocolInfo
 ```
 
-渲染器是**拉**的一方，所以媒体服务器的 Range 分段与 `Content-Range` 必须正确——这是绝大多数「投出去只有声音没画面」问题的真实位置。
+关键约束：渲染器是**拉**的一方，所以媒体服务器必须正确实现 Range 分段与 `Content-Range`；播放进度、时长、音量都从设备读回，界面不自己造时钟。供出的地址是 `/m/{id}.{ext}`——扩展名从注册文件带来，只作为提示：不少渲染器（含 HORIZON 中枢）只看地址认类型，MIME 与字节数的权威仍是注册的那份文件。
 
-**接收端（三条腿）**
+## 目录
 
 ```
-AirPlay 发送端 ──mDNS──► RTSP :5000 ──► pair-verify / FairPlay ──► H.264 ──► WebCodecs 解码 ──► 接收墙
-浏览器扩展    ──ws────► :9407/stream ─► Annex-B access unit ─────┘
-DLNA 控制点   ──SSDP──► DMR :8290 ──► SetAVTransportURI + Play ──► 原生播放窗口（IMFMediaEngine）
+design/              图标源文件（app-icon.svg：1024 方图、透明圆角底）
+src/                 React 前端（两个文档：index.html 主控 / annotate.html 批注层，样式表互不包含）
+  pages/Home         投屏：会话状态与指标、采集源、附近设备
+  pages/Receiver     接收：开关、身份、解码预览与链路指标
+  pages/Files        文件：二维码、接收列表与保存目录
+  pages/Media        媒体投屏：渲染器列表、传输控制与投出类型（视频/图片/音乐）
+  pages/Devices      设备发现、手动添加与防火墙引导
+  pages/Settings     设置（投屏与协议 / 音频 / 扩展屏 / 编码能力 / 关于）
+  pages/AnnotationOverlay  全屏透明批注层
+  components/        Sidebar（导航与状态卡）TitleBar（自绘标题栏）StatusBar（底部状态条）PairingDialog FirewallHelp
+  styles/globals.css 设计系统：色彩、间距、圆角与全部组件样式
+src-tauri/src/
+  airplay/           discovery(mDNS) handshake(pair-verify/FairPlay) mirror(加密流) h264 rtp aes
+  capture/           screen(DXGI，按主屏桌面矩形选 adapter+output) encoder ffmpeg-sidecar audio(WASAPI) audio_encoder adts
+  stream/mirror.rs   AirPlay 2 镜像：握手 → 采集/编码 → AES 加密写入数据口
+  stream/mirror_audio.rs 镜像音频（AirPlay 1 方言）：AAC-LC → RTP + AES-128-CBC → stream 96 数据口，control 口发同步包
+  stream/ap2_audio.rs  镜像音频（AirPlay 2 方言）：ALAC verbatim → ChaCha20-Poly1305 → stream 96，announce 与重传应答
+  stream/session.rs  RAOP 音频：协商 → 采集/重采样 → L16 RTP
+  stream/pipeline.rs 镜像与采集共用的编码管线（背压、access unit 分组）
+  upnp/              ssdp device xml avt caster media_server http net
+  commands/          30 个 Tauri 命令（前端只通过它们访问协议层）
+  annotation/        批注窗口生命周期（开 / 关 / 鼠标穿透），墨迹本身在 canvas 里
+  receiver/          AirPlay 接收端：airplay/（RTSP/pairing/FairPlay/mirror/L16）+ runtime.rs（生命周期、mDNS、预览通道）
+  transfer/          局域网文件传送：server.rs（axum：SnapDrop 页面、WS 中继、/upload）+ 会话内接收列表
+tests/               集成与互操作用例
+docs/TEST-REPORT-phase4-5.md   音频 + DLNA 那一轮的验证记录
+docs/TEST-REPORT-phase6.md     批注层与采集链路加固那一轮的验证记录
+docs/TEST-REPORT-phase7.md     AirPlay 2 镜像与 RAOP L16 互操作记录
+docs/TEST-REPORT-phase8.md     镜像音频（stream 96）验证记录
+docs/TEST-REPORT-phase9.md     前端中文本地化验证记录
+docs/TEST-REPORT-performance.md 镜像全链路分阶段耗时与流畅度优化记录
+docs/TEST-REPORT-mirror-stall.md 10053 断流、弹窗与中途 refused data 三处根因与修复
+docs/TEST-REPORT-media-cast.md  媒体投屏改名与图片/音乐投屏的根因、修复与实测
+docs/TEST-REPORT-airplay-pairing.md AirPlay 2 HAP 配对（配码 → 凭据持久化 → 真机会话）
+docs/TEST-REPORT-macos-403-and-ui.md macOS 原生接收端 403/密码门与界面这一轮
+docs/TEST-REPORT-extended-screen-cast.md 扩展屏投屏与批注落屏的实测
+docs/TEST-REPORT-macos-screen-audio.md 镜像音频 AirPlay 2 方言（ALAC + ChaCha20-Poly1305）根因与真机打通
 ```
 
-三条腿各自拥有独立的解码器与独立的状态计数，互不抢占，接收页把三个开关并排放在一起。
-
-## 系统要求
-
-- Windows 10 / 11，x64。
-- 支持 DXGI Desktop Duplication 的显卡（用于采集）。
-- 编码器可选 NVIDIA NVENC / Intel QSV；两者都不可用时自动回退到随包的 x264（zerolatency）。ffmpeg 随安装一起分发，无需单独安装。
-- 与接收设备处于同一局域网；镜像与文件发现依赖组播（mDNS / SSDP），受限网络请用手填地址入口。
-
-## 安装与快速上手
-
-1. 安装 `AirCast Studio_x64-setup.exe`（NSIS）或 `.msi`，装到当前用户的 `%LOCALAPPDATA%\AirCast Studio`。
-2. 首次启动时在防火墙弹窗里勾选**专用网络**。
-3. **投屏**页选择采集源 → 设备列表里点目标（搜不到就用「手动添加」填 `ip` 或 `ip:port`）→ 开始投屏。接收端要求配对时会弹出 4 位配对码，在对方设备上输入即可（凭据持久化，之后免输）。
-4. **媒体**页投视频 / 图片 / 音乐给 DLNA 渲染器；**接收**页可把本机变成 AirPlay / DLNA / 浏览器投屏的落地端，并用「放到扩展屏」把画面送到指定显示器。
-5. **文件**页开启传送后扫码即可从手机上传；两台装了本产品的电脑会互相出现在对方列表里，可直接互发文件。
-6. 投屏期间用**批注**在画面上书写，墨迹会随屏幕内容一起送达接收端。
-
-## 从源码构建
+## 开发
 
 ```bash
 npm install
 npm run tauri dev            # 开发（vite 已忽略 src-tauri/target，避免 EBUSY）
 npm run build                # 前端类型检查 + 打包
-npm run tauri build          # 发布安装包（NSIS + MSI）
-npx tauri icon design/app-icon.svg -o src-tauri/icons    # 改了图标源就重新生成全套
+npm run tauri build          # 发布安装包
+npx tauri icon design/app-icon.svg -o src-tauri/icons    # 改了图标源就重新生成全套（托盘用同一张内嵌图）
 ```
 
-版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处声明，必须一起改：`tauri.conf.json` 决定安装器的名称与版本，`Cargo.toml` 决定 crate 版本（这也是可执行文件叫 `aerosend.exe` 而安装器带产品名的原因）。
+需要 ffmpeg（`ffmpeg-sidecar` 会自动定位随包或系统 ffmpeg）。编码器可用性不是看 `ffmpeg -encoders` 列没列出来，而是真的喂一帧去打开它——本机就出现过列了 `h264_nvenc` 却在第一帧报 `Cannot load nvcuda.dll` 的情况；`Auto` 会选真正能打开的那个。
 
-编码器可用性**不是**看 `ffmpeg -encoders` 列没列出来，而是真的喂一帧去打开它——开发机上出现过列了 `h264_nvenc` 却在第一帧报 `Cannot load nvcuda.dll` 的情况，`Auto` 会选真正能打开的那个。
-
-## 测试与验证
+## 测试
 
 ```bash
 cd src-tauri
-cargo test --lib             # 400+ 条 Rust 单测：分帧、加密封包、协商、DIDL、状态机
-cargo test                    # 含 src-tauri/tests 下的集成用例
-
-# 真机互操作（需要对端在场，默认 #[ignore]）
-AEROSEND_PEER=127.0.0.1:5000 cargo test --test test_interop_airplay -- --ignored --nocapture --test-threads=1
+cargo test                                              # 178 单测 + 集测通过 / 5 忽略
+AEROSEND_PEER=127.0.0.1:5000 \
+  cargo test --test test_interop_airplay -- --ignored --nocapture --test-threads=1
 cargo test --test test_interop_hub_dmr -- --ignored --nocapture --test-threads=1
 ```
 
-AirPlay 互操作需要一个真实接收端在线（RAOP 音频、AirPlay 2 镜像、mDNS 能力广播三条腿）；DLNA 那条需要一个真实渲染器在场，它会真的解码我们供出的字节。音频相关用例自带 `ffplay` 声源——WASAPI loopback 只镜像正在播放的声音，空闲机器上采不到东西。
+AirPlay 互操作需要 HORIZON 接收端在镜像页在线（RAOP 音频 + AirPlay 2 镜像 + mDNS 能力广播三条）；DLNA 那条需要一个真实渲染器在场（例如 HORIZON 启动器的 `dlna-probe`），它会真的解码我们供出的字节。音频相关用例自带 `ffplay` 声源——WASAPI loopback 只镜像正在播放的声音，空闲机器上采不到东西。
 
-每一轮的实测（协议根因、耗时、真机结果与未验证项）都以 `docs/TEST-REPORT-*.md` 的形式随源码发布，覆盖 1.0 发布、镜像性能、断流修复、媒体投屏、AirPlay 2 配对、macOS 403、扩展屏批注、镜像音频 AirPlay 2 方言，以及浏览器 / DLNA 接收端集成。
+接收与文件传送的链路与实测见 [docs/DESIGN-receiver-and-transfer.md](docs/DESIGN-receiver-and-transfer.md)。
 
-## 已验证的对端与边界
+完整结果与限制见 [docs/TEST-REPORT-phase4-5.md](docs/TEST-REPORT-phase4-5.md)、[docs/TEST-REPORT-phase6.md](docs/TEST-REPORT-phase6.md)、[docs/TEST-REPORT-phase7.md](docs/TEST-REPORT-phase7.md)、[docs/TEST-REPORT-phase8.md](docs/TEST-REPORT-phase8.md)、[docs/TEST-REPORT-phase9.md](docs/TEST-REPORT-phase9.md)，以及 [性能](docs/TEST-REPORT-performance.md)、[断流修复](docs/TEST-REPORT-mirror-stall.md)、[媒体投屏](docs/TEST-REPORT-media-cast.md)、[配对](docs/TEST-REPORT-airplay-pairing.md)、[macOS 403 与界面](docs/TEST-REPORT-macos-403-and-ui.md)、[扩展屏](docs/TEST-REPORT-extended-screen-cast.md) 与 [镜像音频 AirPlay 2 方言](docs/TEST-REPORT-macos-screen-audio.md) 各轮。
 
-已在真实设备上打通：macOS 原生接收端（iMac，HAP 配码 + 密码门，画面 / 延迟 / 会话结束 / 重投均实测）、安卓 AirReceiver（RTSP `SETUP` 方言）、HORIZON 会议中枢（AirPlay + DLNA），以及协议级 fake 设备的回归用例。**Apple TV 与第三方电视未做验证。**
+投照片这一条还依赖接收端：HORIZON 中枢要把 `img-src` 放开到 `http:`，否则图片字节完整到达却渲染不出来（页面源是 `http://tauri.localhost`，局域网地址不属于 `'self'`）。
 
-诚实的边界：
+## 已知限制
 
-- **AirPlay 1 方言的镜像音频用 AAC-LC，不是 Apple 原厂的 AAC-ELD**：ffmpeg 官方 Windows 构建没有 AAC-ELD 编码器（需要 libfdk_aac）。按协商值（`ct=4`）分派的接收端可以解；Apple 硬件在该流上固定 `ct=8`（AAC-ELD），未在 Apple TV 上验证。AirPlay 2 路径不受影响——它按 `ct=2` 发 ALAC verbatim。
-- **AirPlay 1 方言的 UDP 丢包不重传**：那条路径不接 retransmit 请求，A/V 同步只依赖每 3 s 的同步包。AirPlay 2 路径已实现 `0xd5 → 0xd6` 重传应答。
-- **AirPlay 2 路径不做方言降级**：若某接收端在 AirPlay 2 会话里只接受 `ct=4`，结果是协商失败后只投画面。
-- **RAOP 只承载音频**：不带 `pk` 的设备（或手填地址）只能投音频；`pk`（Ed25519 身份）是能否做 pair-verify 的判断依据。
-- **镜像音频是否出声需要人耳确认**：自动化能证明协商成功、按实时节奏投递、对端不拆会话，但「听见」不在这类断言的能力范围内，报告中此类结论均标注为待确认。
-- 公司网络屏蔽组播时，mDNS / SSDP 发现会失效，请使用手填地址入口。
-
-## 相关项目
-
-[HORIZON-Meeting-Hub](https://github.com/thinkbugs/HORIZON-Meeting-Hub) 会议白板启动器是本项目最常见的接收端：两者不共享任何代码，只共享协议（AirPlay 镜像、RAOP、DLNA DMR、SnapDrop `POST /upload`），互操作结论逐条记录在随源码发布的验证报告里。
+- 真实对端已覆盖 macOS 原生接收端（iMac，HAP 配码 + 密码门，镜像画面/延迟/会话结束/重投均实测）与安卓 AirReceiver（RTSP SETUP 方言）；**尚未做过 Apple TV 与第三方电视**，其余对端为 HORIZON 接收端与协议级 fake 设备。
+- **AirPlay 1 方言的镜像音频编码格式不是 Apple 原厂的 AAC-ELD**：ffmpeg 官方 Windows 构建没有 AAC-ELD 编码器（需要 libfdk_aac），这条路径按 `ct=4`（AAC-LC，1024 采样/包）协商 stream 96。按协商值分派的接收端（UxPlay 系）可以解，Apple 硬件发送端在该流上固定用 `ct=8`（AAC-ELD，480 采样/包），未在 Apple TV 上验证。HORIZON hub 收下这条流后丢弃，所以「接收端接受」只证明协商与封包格式。AirPlay 2 路径不受这条限制——它按 `ct=2` 发 ALAC verbatim，不需要 AAC 编码器。
+- **AirPlay 2 镜像音频在 macOS 上是否出声未经人耳确认**：2026-11-04 一轮实测到的是 stream 96 协商 200 OK、按 352 采样/包实时投递到接收端指定的端口、接收端 20 s 内不拆会话、TEARDOWN 200 OK（见 [镜像音频测试报告 §6](docs/TEST-REPORT-macos-screen-audio.md)）。中枢自研接收端只统计该流字节、无 ALAC 解码器，不能替代这个判断。
+- **AirPlay 1 方言的 UDP 丢包不重传**：那条路径不接 retransmit 请求，局域网丢包直接造成音频空洞；A/V 同步只依赖每 3 s 的同步包，未做音视频时间轴校准（AirPlay 2 路径已实现 `0xd5 → 0xd6` 重传应答）。
+- **AirPlay 2 路径不做方言降级**：若某接收端在 AirPlay 2 会话里只接受 `ct=4`，当前不会改发 AAC-LC，结果是协商失败后只投画面。
+- **RAOP 只承载音频**：`_raop._tcp` 是 AirPlay 的扬声器服务，接收端只解 L16。屏幕画面走 AirPlay 2 镜像通道；不带 `pk` 的设备（或手填地址）只能投音频。
+- **批注端到端已实测**（2026-11-03）：投扩展屏时批注窗口落在被投的那块屏（`GetWindowRect` = 扩展屏桌面矩形），墨迹在接收端解码画面的同一归一化坐标出现，见 [扩展屏投屏测试报告 §3.7](docs/TEST-REPORT-extended-screen-cast.md)。批注工具条本身也是屏幕内容，会随画面一起投出去。
+- 网络要求：镜像走组播发现，公司网络屏蔽 mDNS/SSDP 时使用手填地址入口。
+- 界面文案为中文；协议与采集的深层错误链（RTSP 状态码、DXGI/ffmpeg 报错等）保留英文原文，便于和日志、上游文档对照。
 
 ## 许可
 
-GPL-3.0。见 [LICENSE](LICENSE)。
+GPL-3.0，见 [LICENSE](LICENSE)。
+
+随包分发的第三方组件保留其原有许可：
+
+- `src-tauri/assets/snapdrop`：Snapdrop 前端页面，GPL-3.0，© Robin Linus。
+- `src-tauri/resources/fpsap`：FairPlay SAP helper，LGPL-3.0，来源与许可文本见 [src-tauri/resources/fpsap/NOTICE.txt](src-tauri/resources/fpsap/NOTICE.txt)。

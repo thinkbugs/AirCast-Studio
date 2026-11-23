@@ -1,0 +1,164 @@
+/* The receiving stage window: a black room with one picture in it. */
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: #000;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  color: #e8edf5;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: none;
+}
+
+.stage-window {
+  position: fixed;
+  inset: 0;
+  background: #000;
+}
+
+.stage-window .stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  border: none;
+  border-radius: 0;
+  background: #000;
+}
+
+.stage-window .stage-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* The wall is read from across a room, so the waiting line is sized for that
+ * distance; the page's own preview keeps the compact type. This document does
+ * not load the app's stylesheet, so the placement the placeholder needs is
+ * spelled out here — without it the canvas pushes the text off the screen. */
+.stage-window .stage-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: #68727f;
+  cursor: default;
+}
+
+.stage-window .stage-placeholder strong {
+  font-size: 19px;
+  font-weight: 600;
+  color: #e8edf5;
+}
+
+.stage-window .stage-placeholder span:last-child {
+  font-size: 14.5px;
+  color: #9aa5b7;
+}
+
+.stage-window .stage-placeholder .stage-pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #35d07f;
+  animation: stage-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes stage-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.stage-pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #3ddc97;
+  box-shadow: 0 0 0 6px rgba(61, 220, 151, 0.14);
+  animation: stage-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes stage-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.stage-window-bar {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #1f2836;
+  background: rgba(10, 14, 21, 0.82);
+  backdrop-filter: blur(8px);
+  font-size: 12px;
+  color: #9aa5b7;
+  opacity: 0;
+  transition: opacity 240ms ease;
+  cursor: default;
+}
+
+.stage-window-bar.visible {
+  opacity: 1;
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3ddc97;
+  box-shadow: 0 0 0 4px rgba(61, 220, 151, 0.14);
+}
+
+.stage-window-size {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 11px;
+}
+
+.stage-window-close {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #2a3546;
+  background: #151c27;
+  color: #e8edf5;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.stage-window-close:hover {
+  background: #1b2431;
+}

@@ -1,0 +1,10 @@
+FairPlay SAP helper (fairplay-helper.exe)
+
+Built from the LGPL-3.0 library:
+  https://github.com/objevovat/fairplay-sap-core-airplay2-sender-authentication-handshake
+  commit: v1.1.0 (module github.com/objevovat/fairplay-sap-core-airplay2-sender-authentication-handshake)
+
+The binary is invoked as a separate process over stdio; the license text is
+next to it as LICENSE.LGPL-3.0. Source for the library is available at the URL
+above, and the small wrapper that builds this binary is:
+  https://github.com/DiznyP/AirSpan (tools/fpsap-helper)

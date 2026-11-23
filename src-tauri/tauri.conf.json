@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-cli/config.schema.json",
+  "productName": "AirCast Studio",
+  "version": "1.1.1",
+  "identifier": "com.aerosend.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "AirCast Studio",
+        "label": "main",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 1000,
+        "minHeight": 660,
+        "resizable": true,
+        "fullscreen": false,
+        "decorations": false,
+        "theme": "Dark",
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "external/ffmpeg.exe": "ffmpeg.exe",
+      "assets/snapdrop": "assets/snapdrop",
+      "resources/fpsap": "fpsap"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

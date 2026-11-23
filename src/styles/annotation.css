@@ -1,0 +1,164 @@
+/* The annotation overlay's own stylesheet. This document is loaded by a
+   transparent, fullscreen window, so the one rule that matters most is the
+   transparent background — and it must never meet the app's opaque one. */
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  color: #e8edf5;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.annotate-root {
+  position: fixed;
+  inset: 0;
+}
+
+.annotate-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+  /* Only the top sheet takes the pointer; the layers below never need it. */
+  pointer-events: none;
+}
+
+/* The highlighter is drawn opaque on its own sheet and made translucent once,
+   by the compositor, so crossing strokes do not stack into a darker blob. */
+.annotate-marker {
+  opacity: 0.35;
+}
+
+.annotate-preview {
+  pointer-events: auto;
+}
+
+.annotate-root.locked .annotate-canvas {
+  cursor: default;
+}
+
+/* ── Toolbar ───────────────────────────────────────── */
+.annotate-bar {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(13, 18, 26, 0.94);
+  border: 1px solid #1f2836;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  max-width: calc(100vw - 40px);
+  flex-wrap: wrap;
+}
+
+.annotate-root.locked .annotate-bar {
+  opacity: 0.45;
+}
+
+.annotate-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 10px;
+  border-right: 1px solid #1f2836;
+}
+
+.annotate-group:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.annotate-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #9aa5b7;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.annotate-btn:hover:not(:disabled) {
+  background: #151c27;
+  color: #e8edf5;
+}
+
+.annotate-btn.active {
+  background: rgba(242, 163, 60, 0.16);
+  border-color: rgba(242, 163, 60, 0.45);
+  color: #ffbb63;
+}
+
+.annotate-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.annotate-btn.close:hover:not(:disabled) {
+  color: #ff6b5e;
+}
+
+.annotate-dot {
+  display: block;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.annotate-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.annotate-swatch.active {
+  border-color: #e8edf5;
+}
+
+.annotate-note {
+  color: #3ddc97;
+  font-size: 12px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.annotate-hint {
+  position: absolute;
+  top: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(13, 18, 26, 0.9);
+  border: 1px solid #1f2836;
+  color: #9aa5b7;
+  font-size: 12px;
+}
