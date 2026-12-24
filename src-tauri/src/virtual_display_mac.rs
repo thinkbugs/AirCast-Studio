@@ -77,53 +77,58 @@ extern "C" {
     fn dlerror() -> *const std::ffi::c_char;
 }
 
-/// `dispatch_get_main_queue` lives in libdispatch, which macOS loads into every
-/// process but whose stub is not on the link line Tauri builds with
-/// (`-nodefaultlibs`, and there is no `libdispatch.tbd` to name). Resolving it
-/// with `dlsym` at runtime keeps the link surface to libSystem. RTLD_DEFAULT
-/// alone came back empty on the macOS 26 runner, so the library is opened by
-/// path as a fallback.
+/// The main dispatch queue, resolved at runtime.
+///
+/// `dispatch_get_main_queue` is a macro on macOS (`&_dispatch_main_q`), so there
+/// is no function symbol to link or dlsym — the exported symbol is the queue
+/// storage `_dispatch_main_q` itself. Tauri links with `-nodefaultlibs` and has
+/// no `libdispatch.tbd` on the link line, so the symbol is looked up with
+/// `dlsym` (RTLD_DEFAULT first, then libdispatch opened by path).
 fn main_dispatch_queue() -> Result<*mut c_void, String> {
     // RTLD_DEFAULT on dyld is (void *)-2; RTLD_NOW is 2.
     const RTLD_DEFAULT: *mut c_void = (-2isize) as *mut c_void;
     const RTLD_NOW: i32 = 2;
     unsafe {
-        let name = c"dispatch_get_main_queue";
-        let mut symbol = dlsym(RTLD_DEFAULT, name.as_ptr());
-        if symbol.is_null() {
-            for path in [
-                c"/usr/lib/system/libdispatch.dylib",
-                c"/usr/lib/libSystem.B.dylib",
-            ] {
-                let handle = dlopen(path.as_ptr(), RTLD_NOW);
-                if handle.is_null() {
-                    continue;
-                }
-                let candidate = dlsym(handle, name.as_ptr());
-                if !candidate.is_null() {
-                    symbol = candidate;
-                    break;
-                }
+        let mut handles: Vec<*mut c_void> = vec![RTLD_DEFAULT];
+        for path in [
+            c"/usr/lib/system/libdispatch.dylib",
+            c"/usr/lib/libSystem.B.dylib",
+        ] {
+            let handle = dlopen(path.as_ptr(), RTLD_NOW);
+            if !handle.is_null() {
+                handles.push(handle);
             }
         }
-        if symbol.is_null() {
-            let error = dlerror();
-            let detail = if error.is_null() {
-                "dlsym/dlerror returned nothing".to_string()
-            } else {
-                std::ffi::CStr::from_ptr(error)
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            return Err(format!("无法解析 dispatch_get_main_queue：{detail}"));
+        // The macro expands to &_dispatch_main_q.
+        let data = c"_dispatch_main_q";
+        for handle in &handles {
+            let symbol = dlsym(*handle, data.as_ptr());
+            if !symbol.is_null() {
+                return Ok(symbol);
+            }
         }
-        let get: unsafe extern "C" fn() -> *mut c_void = std::mem::transmute(symbol);
-        let queue = get();
-        if queue.is_null() {
-            Err("dispatch_get_main_queue 返回空指针".to_string())
+        // Some SDKs may export a real function; accept that shape too.
+        let function = c"dispatch_get_main_queue";
+        for handle in &handles {
+            let symbol = dlsym(*handle, function.as_ptr());
+            if symbol.is_null() {
+                continue;
+            }
+            let get: unsafe extern "C" fn() -> *mut c_void = std::mem::transmute(symbol);
+            let queue = get();
+            if !queue.is_null() {
+                return Ok(queue);
+            }
+        }
+        let error = dlerror();
+        let detail = if error.is_null() {
+            "dlsym/dlerror returned nothing".to_string()
         } else {
-            Ok(queue)
-        }
+            std::ffi::CStr::from_ptr(error)
+                .to_string_lossy()
+                .into_owned()
+        };
+        Err(format!("无法解析主线程队列（_dispatch_main_q）：{detail}"))
     }
 }
 
