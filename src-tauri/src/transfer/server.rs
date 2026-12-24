@@ -98,6 +98,7 @@ impl Default for SnapdropConfig {
     }
 }
 
+#[cfg(windows)]
 fn default_storage() -> String {
     if let Ok(home) = std::env::var("USERPROFILE") {
         return PathBuf::from(home)
@@ -107,6 +108,29 @@ fn default_storage() -> String {
             .to_string();
     }
     "C:\\Users\\Public\\Downloads\\AirCast Studio".to_string()
+}
+
+#[cfg(not(windows))]
+fn default_storage() -> String {
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Downloads")
+            .join("AirCast Studio")
+            .to_string_lossy()
+            .to_string();
+    }
+    "AirCast Studio".to_string()
+}
+
+/// A storage directory carried over from a Windows configuration file is not
+/// a usable path on macOS/Linux (it would be a relative filename containing a
+/// backslash), so replace it with the platform default instead of failing the
+/// first upload with "无法创建存储目录".
+#[cfg(not(windows))]
+fn looks_like_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || path.starts_with("\\\\")
 }
 
 /// The app hands its config directory in when the server starts, so transfer
@@ -121,10 +145,21 @@ fn get_config_path() -> PathBuf {
 }
 
 pub fn load_config() -> SnapdropConfig {
-    let config_path = get_config_path();
+    load_config_from(&get_config_path())
+}
+
+/// Read the transfer settings from a specific path, so the UI snapshot reads
+/// the same `transfer.json` the running server writes. Without this the page
+/// read a relative `transfer.json`, fell back to the default, and replaced a
+/// directory the user had just picked.
+pub fn load_config_from(config_path: &Path) -> SnapdropConfig {
     if config_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&config_path) {
-            if let Ok(config) = serde_json::from_str(&content) {
+        if let Ok(content) = std::fs::read_to_string(config_path) {
+            if let Ok(mut config) = serde_json::from_str::<SnapdropConfig>(&content) {
+                #[cfg(not(windows))]
+                if looks_like_windows_path(&config.storage_dir) {
+                    config.storage_dir = default_storage();
+                }
                 return config;
             }
         }
@@ -774,4 +809,81 @@ pub fn lan_ip() -> String {
         return primary.to_string();
     }
     "127.0.0.1".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn load_config_from_reads_the_given_file_and_migrates_windows_storage() {
+        let dir = temp_dir("aircast-transfer-config");
+        let path = dir.join("transfer.json");
+        let config = SnapdropConfig {
+            device_name: "My Mac".into(),
+            storage_dir: "/Users/example/Documents/Received".into(),
+            lan_ip: "127.0.0.1".into(),
+            port: 7879,
+        };
+        write_config(&path, &config).unwrap();
+        let loaded = load_config_from(&path);
+        assert_eq!(loaded.storage_dir, "/Users/example/Documents/Received");
+        assert_eq!(loaded.port, 7879);
+
+        let legacy = SnapdropConfig {
+            storage_dir: "C:\\Users\\Public\\Downloads\\AirCast Studio".into(),
+            ..config
+        };
+        write_config(&path, &legacy).unwrap();
+        let migrated = load_config_from(&path);
+        #[cfg(not(windows))]
+        {
+            assert!(!migrated.storage_dir.contains('\\'), "{}", migrated.storage_dir);
+            assert!(migrated.storage_dir.ends_with("AirCast Studio"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upload_writes_into_the_configured_storage_dir() {
+        let storage = temp_dir("aircast-upload-target");
+        let assets = temp_dir("aircast-upload-assets");
+        let state = AppState {
+            peers: Arc::new(RwLock::new(HashMap::new())),
+            config: Arc::new(RwLock::new(SnapdropConfig {
+                storage_dir: storage.to_string_lossy().to_string(),
+                ..SnapdropConfig::default()
+            })),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = hub_router(state, assets.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let body = "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"hello.txt\"\r\nContent-Type: text/plain\r\n\r\nhello mac\r\n--B--\r\n";
+        let request = format!(
+            "POST /upload HTTP/1.1\r\nHost: {addr}\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.contains("200 OK"), "{response}");
+        assert_eq!(
+            std::fs::read_to_string(storage.join("hello.txt")).unwrap(),
+            "hello mac"
+        );
+        let _ = std::fs::remove_dir_all(&storage);
+        let _ = std::fs::remove_dir_all(&assets);
+    }
 }

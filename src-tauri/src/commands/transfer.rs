@@ -31,10 +31,10 @@ pub struct TransferSnapshot {
     pub received: Vec<ReceivedFile>,
 }
 
-async fn snapshot(transfer: &Transfer) -> TransferSnapshot {
+async fn snapshot(transfer: &Transfer, config_path: &std::path::Path) -> TransferSnapshot {
     let config = match transfer.store() {
         Some(store) => store.read().await.clone(),
-        None => server::load_config(),
+        None => server::load_config_from(config_path),
     };
     let url = transfer.url();
     let qr = url.as_deref().and_then(|url| server::generate_qr_code(url).ok());
@@ -88,13 +88,13 @@ pub async fn transfer_start(
     transfer: State<'_, Transfer>,
     port: Option<u16>,
 ) -> Result<TransferSnapshot, String> {
+    let path = config_path(&app)?;
     if transfer.is_running() {
-        return Ok(snapshot(&transfer).await);
+        return Ok(snapshot(&transfer, &path).await);
     }
     let assets = assets_dir(&app)?;
-    let path = config_path(&app)?;
-    let port = port.unwrap_or_else(|| server::load_config().port);
-    let started = server::start_snapdrop_server(port, assets, app.clone(), path, None).await?;
+    let port = port.unwrap_or_else(|| server::load_config_from(&path).port);
+    let started = server::start_snapdrop_server(port, assets, app.clone(), path.clone(), None).await?;
     info!("File transfer ready at {}", started.url);
     let bound = started
         .url
@@ -102,7 +102,7 @@ pub async fn transfer_start(
         .next()
         .and_then(|port| port.parse::<u16>().ok())
         .unwrap_or(port);
-    let name = server::load_config().device_name;
+    let name = server::load_config_from(&path).device_name;
     let instance = uuid::Uuid::new_v4().to_string();
     match FileDiscovery::start(&instance, &name, bound) {
         Ok(discovery) => transfer.set_discovery(discovery),
@@ -110,25 +110,29 @@ pub async fn transfer_start(
         Err(error) => info!("Peer discovery unavailable: {error}"),
     }
     transfer.set_started(started);
-    Ok(snapshot(&transfer).await)
+    Ok(snapshot(&transfer, &path).await)
 }
 
 #[tauri::command]
 pub async fn transfer_stop(
+    app: AppHandle,
     transfer: State<'_, Transfer>,
 ) -> Result<TransferSnapshot, String> {
+    let path = config_path(&app)?;
     if let Some(started) = transfer.take() {
         started.stop();
         info!("File transfer stopped");
     }
-    Ok(snapshot(&transfer).await)
+    Ok(snapshot(&transfer, &path).await)
 }
 
 #[tauri::command]
 pub async fn transfer_status(
+    app: AppHandle,
     transfer: State<'_, Transfer>,
 ) -> Result<TransferSnapshot, String> {
-    Ok(snapshot(&transfer).await)
+    let path = config_path(&app)?;
+    Ok(snapshot(&transfer, &path).await)
 }
 
 #[tauri::command]
@@ -157,7 +161,7 @@ pub async fn transfer_set_config(
     };
     let path = config_path(&app)?;
     server::write_config(&path, &next)?;
-    Ok(snapshot(&transfer).await)
+    Ok(snapshot(&transfer, &path).await)
 }
 
 #[tauri::command]
@@ -185,8 +189,25 @@ pub async fn transfer_open_dir(path: String) -> Result<(), String> {
     if !dir.exists() {
         std::fs::create_dir_all(&dir).map_err(|error| format!("无法创建目录：{error}"))?;
     }
-    std::process::Command::new("explorer")
-        .arg(&dir)
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(&dir);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(&dir);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(&dir);
+        command
+    };
+    command
         .spawn()
         .map_err(|error| format!("无法打开目录：{error}"))?;
     Ok(())

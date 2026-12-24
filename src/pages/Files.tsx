@@ -72,9 +72,15 @@ export default function Files() {
 
   function start() {
     return run("正在开启…", async () => {
-      const next = await invoke<TransferSnapshot>("transfer_start", {
-        port: Number(draftPort) || 7878,
+      const port = Number(draftPort) || 7878;
+      // Persist the draft first: picking a directory and pressing 开启传送
+      // should use that directory, not the previously saved one.
+      await invoke<TransferSnapshot>("transfer_set_config", {
+        deviceName: draftName,
+        storageDir: draftDir,
+        port,
       });
+      const next = await invoke<TransferSnapshot>("transfer_start", { port });
       setSnapshot(next);
       setNotice(next.status.url ? `传送页已就绪：${next.status.url}` : "传送页已就绪");
     });

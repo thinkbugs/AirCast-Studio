@@ -236,3 +236,18 @@ Windows 验证机屏幕为 1920×1080，macOS 主屏为 Retina 3456×2234。iMac
 - `capture/screen_mac.rs`：`-i "Capture screen N:none"` 后增加 `-fps_mode passthrough`。
 
 另做了 A/B，确认与音频协商、编码器（VideoToolbox/x264 都复现冻结）、帧时间戳时钟域均无关（关闭音频/全帧关键帧/改 NTP 世界时钟/NTP 时钟锚点、加 100ms 提前量都不改变“只有第一帧”现象）。
+
+### 7. 文件传送保存目录回退到 Windows 路径、接收文件失败
+
+真机反馈：文件传送页保存目录显示 `C:\Users\Public\Downloads\AirCast Studio`；即使选择 macOS 目录，开启传送后又回到 Windows 路径，接收文件报错。
+
+根因（三处）：
+1. `transfer/server.rs` 的 `default_storage()` 只读 `USERPROFILE`，macOS 上未设置就回退到写死的 `C:\Users\Public\Downloads\AirCast Studio`；在 Unix 上这是包含反斜杠/冒号的相对路径，`create_dir_all`/写入失败导致接收报错。
+2. 非运行状态下 UI 的 `transfer_status`/`transfer_set_config` 走 `server::load_config()`，而 `CONFIG_PATH` 只在 `start_snapdrop_server` 里初始化，读取的是相对 `transfer.json` → 永远落回默认 Windows 路径；因此保存后的 macOS 目录在快照里立即被默认值覆盖。
+3. `Files.tsx` 的「开启传送」只传端口，不保存当前编辑的保存目录；`transfer_open_dir` 也写死了 `explorer`。
+
+修复：
+- `default_storage()` 按平台：macOS/Linux 使用 `$HOME/Downloads/AirCast Studio`；`load_config_from(path)` 从指定路径读取，非 Windows 上检测到旧配置里的 Windows 盘符路径时自动迁移到平台默认目录。
+- `commands/transfer.rs` 的 snapshot/status/stop/set_config/start 统一使用 app config 目录下的 `transfer.json` 路径；`open_dir` 按平台使用 `open`/`explorer`/`xdg-open`。
+- `Files.tsx` 点击「开启传送」前先保存当前 draft 配置（目录、设备名、端口），保证选中的目录立即生效。
+- 新增单测：`transfer::server::tests::load_config_from_reads_the_given_file_and_migrates_windows_storage`、`upload_writes_into_the_configured_storage_dir`（真实 multipart POST `/upload` 落盘到指定目录），`cargo test --release --lib transfer::server` 2/2 通过。
