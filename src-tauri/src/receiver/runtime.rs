@@ -227,12 +227,18 @@ impl Receivers {
         // A preferred port keeps the advertised address stable across restarts;
         // if something else (another receiver on this machine) owns it, the
         // receiver still starts and reports the port it actually bound.
+        let explain = |error: &crate::receiver::error::CastError, suffix: String| {
+            let detail = crate::receiver::discovery::last_socket_error()
+                .map(|detail| format!("；网络诊断：{detail}"))
+                .unwrap_or_default();
+            format!("无法启动 AirPlay 接收：{error}{suffix}{detail}")
+        };
         let receiver = match bind(port) {
             Ok(receiver) => receiver,
             Err(first) if port != 0 => bind(0).map_err(|error| {
-                format!("无法启动 AirPlay 接收：{error}（端口 {port} 上已有一次失败：{first}）")
+                explain(&error, format!("（端口 {port} 上已有一次失败：{first}）"))
             })?,
-            Err(error) => return Err(format!("无法启动 AirPlay 接收：{error}")),
+            Err(error) => return Err(explain(&error, String::new())),
         };
         let advert = receiver.advert().clone();
         let stats = Arc::new(AirplayStats::default());

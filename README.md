@@ -175,15 +175,16 @@ AirPlay 互操作需要 HORIZON 接收端在镜像页在线（RAOP 音频 + AirP
 
 ## macOS 版
 
-macOS（Apple Silicon，13.3 及以上）由 GitHub Actions 的 `macos-15` 任务构建，产出 `.app` 与 `.dmg`（ad-hoc 签名、未公证）。
+macOS（Apple Silicon，13.3 及以上）由 GitHub Actions 的 `macos-26` 任务构建，产出 `.app` 与 `.dmg`（ad-hoc 签名、未公证）。
 
 - **首次打开**：右键「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/AirCast Studio.app"`。
 - **发送端**：屏幕采集走随包 ffmpeg 的 AVFoundation 屏幕输入（首次投屏会请求「屏幕录制」权限，需在 系统设置 → 隐私与安全性 → 屏幕录制 中勾选并重启 App）；编码优先 `h264_videotoolbox`，其次 `libx264`；FairPlay helper 为同一份 Go 源码的 macOS 构建。
-- **已知缺口（macOS 首发未打通）**：
+- **扩展屏（macOS）**：设置 → 扩展屏 启用后，应用内通过私有 CoreGraphics `CGVirtualDisplay` 创建一块名为「AirCast Studio 扩展屏」的虚拟显示器（不需要安装驱动，退出应用即移除）；投屏时在「投屏」页选择它即可。分辨率可选 720p / 1080p / 1440p / 4K / 超宽，按 1× 输出（物理像素 = 所选分辨率）。该 API 属私有接口，未来系统升级可能失效；冒烟结果见 `docs/TEST-REPORT-macos-build.md`。
+- **AirPlay 接收**：mDNS 5353 与系统 mDNSResponder 通过 `SO_REUSEPORT` 共享；若系统自带 AirPlay 接收器占用 5000 端口，会自动改用随机 RTSP 端口并在 mDNS 广播实际端口。
+- **已知缺口**：
   - 系统音频回环（WASAPI loopback）在 macOS 上不可用：AirPlay 镜像只投画面，RAOP 音频投送会明确报错。
   - DLNA 接收播放依赖 Windows Media Foundation，macOS 上暂不可用（进程内会给出明确提示）；DLNA 投送、AirPlay/浏览器接收、媒体投送、文件传送、设备发现可用。
   - 接收端本地音频输出只接了 Windows waveOut：AirPlay 接收画面可看，声音暂不出（不拒绝对话，仅丢弃音频样本）；镜像音频同样只计数不出声。
-  - 虚拟扩展屏驱动是 Windows 专属；macOS 直接投系统已连接的显示器。
   - 更新检查可用，但安装需从发布页手动下载 DMG；首次使用会请求「本地网络」权限（Info.plist 已声明用途）。
 - **重建**：推送到 `main` 或手动运行 `macOS build` 工作流；产物在 Actions artifact `AirCast-Studio-macos-arm64`。
 

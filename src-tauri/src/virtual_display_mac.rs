@@ -71,6 +71,9 @@ extern "C" {
     fn CGDisplayPixelsHigh(display: u32) -> usize;
 }
 
+// Tauri links with `-nodefaultlibs`, which also drops the libSystem re-export
+// of libdispatch; without an explicit -ldispatch the symbol is undefined.
+#[link(name = "dispatch")]
 extern "C" {
     fn dispatch_get_main_queue() -> *mut c_void;
 }

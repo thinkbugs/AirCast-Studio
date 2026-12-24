@@ -6,6 +6,7 @@
 //! That is why this module exists separately instead of widening the sender's.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::Mutex;
 use tracing::warn;
 
 use super::error::{CastError, CastResult};
@@ -71,21 +72,21 @@ pub(crate) fn multicast_socket(port: u16, group: Ipv4Addr, ttl: u32) -> CastResu
         Some(socket2::Protocol::UDP),
     )
     .map_err(|error| {
-        warn!("multicast socket({port}): create failed: {error}");
+        note(format!("multicast socket({port}): create failed: {error}"));
         CastError::Io
     })?;
     sock.set_reuse_address(true).map_err(|error| {
-        warn!("multicast socket({port}): SO_REUSEADDR failed: {error}");
+        note(format!("multicast socket({port}): SO_REUSEADDR failed: {error}"));
         CastError::Io
     })?;
     #[cfg(unix)]
     sock.set_reuse_port(true).map_err(|error| {
-        warn!("multicast socket({port}): SO_REUSEPORT failed: {error}");
+        note(format!("multicast socket({port}): SO_REUSEPORT failed: {error}"));
         CastError::Io
     })?;
     sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())
         .map_err(|error| {
-            warn!("multicast socket({port}): bind failed: {error}");
+            note(format!("multicast socket({port}): bind failed: {error}"));
             CastError::Io
         })?;
 
@@ -98,7 +99,9 @@ pub(crate) fn multicast_socket(port: u16, group: Ipv4Addr, ttl: u32) -> CastResu
     for interface in &interfaces {
         match sock.join_multicast_v4(&group, interface) {
             Ok(()) => joined = true,
-            Err(error) => warn!("multicast socket({port}): join {group} on {interface} failed: {error}"),
+            Err(error) => note(format!(
+                "multicast socket({port}): join {group} on {interface} failed: {error}"
+            )),
         }
     }
     if !joined {
@@ -107,7 +110,9 @@ pub(crate) fn multicast_socket(port: u16, group: Ipv4Addr, ttl: u32) -> CastResu
         // stack pick it before giving up.
         match sock.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED) {
             Ok(()) => joined = true,
-            Err(error) => warn!("multicast socket({port}): join {group} on default interface failed: {error}"),
+            Err(error) => note(format!(
+                "multicast socket({port}): join {group} on default interface failed: {error}"
+            )),
         }
     }
     if !joined {
@@ -115,21 +120,42 @@ pub(crate) fn multicast_socket(port: u16, group: Ipv4Addr, ttl: u32) -> CastResu
     }
     if !primary.is_unspecified() {
         if let Err(error) = sock.set_multicast_if_v4(&primary) {
-            warn!("multicast socket({port}): outbound interface {primary} failed: {error}");
+            note(format!(
+                "multicast socket({port}): outbound interface {primary} failed: {error}"
+            ));
         }
     }
     sock.set_multicast_ttl_v4(ttl).map_err(|error| {
-        warn!("multicast socket({port}): TTL failed: {error}");
+        note(format!("multicast socket({port}): TTL failed: {error}"));
         CastError::Io
     })?;
     // Loopback keeps two receivers on one machine able to see each other.
     sock.set_multicast_loop_v4(true).map_err(|error| {
-        warn!("multicast socket({port}): loopback failed: {error}");
+        note(format!("multicast socket({port}): loopback failed: {error}"));
         CastError::Io
     })?;
     sock.set_nonblocking(true).map_err(|error| {
-        warn!("multicast socket({port}): nonblocking failed: {error}");
+        note(format!("multicast socket({port}): nonblocking failed: {error}"));
         CastError::Io
     })?;
+    if let Ok(mut slot) = LAST_SOCKET_ERROR.lock() {
+        *slot = None;
+    }
     Ok(sock.into())
+}
+
+/// The last multicast socket failure, already formatted with its OS error.
+/// The receiver start path appends it to the UI message so a bind or join
+/// failure on a Mac names the errno instead of a bare "i/o error".
+static LAST_SOCKET_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn note(message: String) {
+    warn!("{message}");
+    if let Ok(mut slot) = LAST_SOCKET_ERROR.lock() {
+        *slot = Some(message);
+    }
+}
+
+pub(crate) fn last_socket_error() -> Option<String> {
+    LAST_SOCKET_ERROR.lock().ok().and_then(|slot| slot.clone())
 }
