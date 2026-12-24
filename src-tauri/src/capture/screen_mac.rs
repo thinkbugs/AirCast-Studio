@@ -137,18 +137,26 @@ impl ScreenCapture {
             .context("spawning capture reader")?;
 
         Ok(Self {
-            source: CaptureSource {
-                id: format!("screen:{}", device.index),
-                label: device.name,
-                adapter: "AVFoundation".to_string(),
-                width,
-                height,
-                x: 0,
-                y: 0,
-                primary: selector.is_none(),
-                rotation: 0,
-                driver: "AVFoundation".to_string(),
-                virtual_display: false,
+            source: {
+                let mut source = CaptureSource {
+                    id: format!("screen:{}", device.index),
+                    label: device.name,
+                    adapter: "AVFoundation".to_string(),
+                    width,
+                    height,
+                    x: 0,
+                    y: 0,
+                    primary: selector.is_none(),
+                    rotation: 0,
+                    driver: "AVFoundation".to_string(),
+                    virtual_display: false,
+                };
+                if let Some(active) = crate::virtual_display::active_source() {
+                    if active.id == source.id {
+                        source = active;
+                    }
+                }
+                source
             },
             width,
             height,

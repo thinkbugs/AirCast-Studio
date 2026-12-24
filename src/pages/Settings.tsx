@@ -485,7 +485,9 @@ export default function Settings() {
               </div>
               <p>
                 「扩展屏投屏」把桌面延伸到一块虚拟显示器，再把这块屏投出去，主屏可以继续操作。
-                驱动只有在你确认后才会安装；安装会弹出一次管理员授权，之后可以随时停用或卸载。
+                {vdd?.installDir === ""
+                  ? "macOS 版启用时直接由系统 CoreGraphics 创建一块虚拟显示器，不需要安装驱动；停用即移除。"
+                  : "驱动只有在你确认后才会安装；安装会弹出一次管理员授权，之后可以随时停用或卸载。"}
               </p>
             </header>
 
@@ -537,7 +539,11 @@ export default function Settings() {
                 <div className="status-grid">
                   <div>
                     <span>驱动</span>
-                    <strong>已安装 v{vdd.driverVersion}</strong>
+                    <strong>
+                      {vdd.driverVersion
+                        ? `已安装 v${vdd.driverVersion}`
+                        : "内置（CoreGraphics 虚拟显示器）"}
+                    </strong>
                   </div>
                   <div>
                     <span>设备状态</span>
@@ -602,7 +608,7 @@ export default function Settings() {
                   <button className="btn soft" disabled={!!vddBusy} onClick={() => void refreshVdd()}>
                     重新检测
                   </button>
-                  {!vddConfirmUninstall && (
+                  {!vddConfirmUninstall && !!vdd.installDir && (
                     <button
                       className="btn ghost danger-text"
                       disabled={!!vddBusy}

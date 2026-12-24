@@ -94,6 +94,16 @@ jobs:
           hdiutil imageinfo "$DMG" | head -10
           shasum -a 256 "$DMG" | tee dmg.sha256
 
+      - name: Virtual display smoke (best effort, needs a WindowServer)
+        continue-on-error: true
+        run: |
+          mkdir -p src-tauri/target/aarch64-apple-darwin/release/examples
+          cp src-tauri/external/ffmpeg-aarch64-apple-darwin \
+            src-tauri/target/aarch64-apple-darwin/release/examples/ffmpeg
+          cargo run --release --manifest-path src-tauri/Cargo.toml \
+            --target aarch64-apple-darwin --example vd_smoke 2>&1 | tee vd_smoke.log
+          grep -q "VD_SMOKE_OK" vd_smoke.log
+
       - name: Package .app as zip (ditto keeps permissions and symlinks)
         run: |
           APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/AirCast Studio.app"
@@ -109,3 +119,4 @@ jobs:
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
             AirCast-Studio-*-macos-arm64.zip
             dmg.sha256
+            vd_smoke.log

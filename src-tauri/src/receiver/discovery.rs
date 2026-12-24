@@ -6,6 +6,7 @@
 //! That is why this module exists separately instead of widening the sender's.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use tracing::warn;
 
 use super::error::{CastError, CastResult};
 
@@ -58,38 +59,77 @@ fn interface_addresses() -> Vec<Ipv4Addr> {
 
 /// A UDP socket bound to `port`, joined to `group` on every wire.
 ///
-/// `SO_REUSEADDR` must precede `bind` on Windows: it is what lets this process
-/// and Bonjour hold 5353 at the same time.
+/// Windows: `SO_REUSEADDR` before `bind` is what lets this process and Bonjour
+/// hold 5353 at the same time. macOS/BSD gives `SO_REUSEADDR` no such power
+/// for two processes on one port — without `SO_REUSEPORT` the bind fails with
+/// EADDRINUSE against the system mDNSResponder, which is the "i/o error" the
+/// AirPlay receiver showed on a Mac.
 pub(crate) fn multicast_socket(port: u16, group: Ipv4Addr, ttl: u32) -> CastResult<UdpSocket> {
     let sock = socket2::Socket::new(
         socket2::Domain::IPV4,
         socket2::Type::DGRAM,
         Some(socket2::Protocol::UDP),
     )
-    .map_err(|_| CastError::Io)?;
-    sock.set_reuse_address(true).map_err(|_| CastError::Io)?;
+    .map_err(|error| {
+        warn!("multicast socket({port}): create failed: {error}");
+        CastError::Io
+    })?;
+    sock.set_reuse_address(true).map_err(|error| {
+        warn!("multicast socket({port}): SO_REUSEADDR failed: {error}");
+        CastError::Io
+    })?;
+    #[cfg(unix)]
+    sock.set_reuse_port(true).map_err(|error| {
+        warn!("multicast socket({port}): SO_REUSEPORT failed: {error}");
+        CastError::Io
+    })?;
     sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())
-        .map_err(|_| CastError::Io)?;
+        .map_err(|error| {
+            warn!("multicast socket({port}): bind failed: {error}");
+            CastError::Io
+        })?;
 
     let mut interfaces = interface_addresses();
     if interfaces.is_empty() {
         interfaces.push(primary_interface());
     }
     let primary = interfaces[0];
-    for (index, interface) in interfaces.iter().enumerate() {
-        if index > 0 {
-            let _ = sock.join_multicast_v4(&group, interface);
-        } else if sock.join_multicast_v4(&group, interface).is_err() {
-            return Err(CastError::Io);
+    let mut joined = false;
+    for interface in &interfaces {
+        match sock.join_multicast_v4(&group, interface) {
+            Ok(()) => joined = true,
+            Err(error) => warn!("multicast socket({port}): join {group} on {interface} failed: {error}"),
         }
     }
-    if !primary.is_unspecified() {
-        sock.set_multicast_if_v4(&primary)
-            .map_err(|_| CastError::Io)?;
+    if !joined {
+        // A route that leaves through an interface the list did not rank first
+        // (a VPN tunnel, a newly attached adapter) still has a default; let the
+        // stack pick it before giving up.
+        match sock.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED) {
+            Ok(()) => joined = true,
+            Err(error) => warn!("multicast socket({port}): join {group} on default interface failed: {error}"),
+        }
     }
-    sock.set_multicast_ttl_v4(ttl).map_err(|_| CastError::Io)?;
+    if !joined {
+        return Err(CastError::Io);
+    }
+    if !primary.is_unspecified() {
+        if let Err(error) = sock.set_multicast_if_v4(&primary) {
+            warn!("multicast socket({port}): outbound interface {primary} failed: {error}");
+        }
+    }
+    sock.set_multicast_ttl_v4(ttl).map_err(|error| {
+        warn!("multicast socket({port}): TTL failed: {error}");
+        CastError::Io
+    })?;
     // Loopback keeps two receivers on one machine able to see each other.
-    sock.set_multicast_loop_v4(true).map_err(|_| CastError::Io)?;
-    sock.set_nonblocking(true).map_err(|_| CastError::Io)?;
+    sock.set_multicast_loop_v4(true).map_err(|error| {
+        warn!("multicast socket({port}): loopback failed: {error}");
+        CastError::Io
+    })?;
+    sock.set_nonblocking(true).map_err(|error| {
+        warn!("multicast socket({port}): nonblocking failed: {error}");
+        CastError::Io
+    })?;
     Ok(sock.into())
 }

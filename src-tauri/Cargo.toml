@@ -54,6 +54,10 @@ sha1 = "0.10"
 # which is modular exponentiation on numbers bigger than any machine word.
 num-bigint = "0.4"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Graphics_Dxgi",

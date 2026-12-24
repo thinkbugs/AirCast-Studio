@@ -203,10 +203,18 @@ pub fn parse_stream_size(text: &str) -> Option<(u32, u32)> {
 /// cache so `list_capture_sources` is cheap when the Settings page opens.
 pub fn list() -> Result<Vec<CaptureSource>> {
     let devices = screen_devices()?;
+    let active_virtual = crate::virtual_display::active_source();
     Ok(devices
         .into_iter()
         .enumerate()
         .map(|(position, device)| {
+            // Our own virtual screen gets its real label, geometry and the
+            // virtual_display flag from the module that created it.
+            if let Some(virtual_source) = &active_virtual {
+                if virtual_source.id == format!("screen:{}", device.index) {
+                    return virtual_source.clone();
+                }
+            }
             let (width, height) = probe_size(device.index).unwrap_or((0, 0));
             CaptureSource {
                 id: format!("screen:{}", device.index),
