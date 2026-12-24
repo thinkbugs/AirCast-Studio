@@ -73,6 +73,7 @@ extern "C" {
     /// not in a mirror set.
     fn CGDisplayMirrorsDisplay(display: u32) -> u32;
     fn CGGetActiveDisplayList(max_displays: u32, active: *mut u32, count: *mut u32) -> i32;
+    fn CGGetOnlineDisplayList(max_displays: u32, online: *mut u32, count: *mut u32) -> i32;
 }
 
 /// The display IDs CoreGraphics considers active, for diagnostics and smoke output.
@@ -80,6 +81,17 @@ pub fn cg_display_ids() -> Vec<u32> {
     let mut ids = [0u32; 16];
     let mut count = 0u32;
     let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    if err != 0 {
+        return Vec::new();
+    }
+    ids[..(count as usize).min(ids.len())].to_vec()
+}
+
+/// The display IDs CoreGraphics considers online (attached), active or asleep.
+pub fn cg_online_ids() -> Vec<u32> {
+    let mut ids = [0u32; 16];
+    let mut count = 0u32;
+    let err = unsafe { CGGetOnlineDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
     if err != 0 {
         return Vec::new();
     }
@@ -438,6 +450,7 @@ fn create_active(width: u32, height: u32, refresh: u32, before: &[u32]) -> Resul
             )
         };
         let cg = cg_display_ids();
+        let cg_online = cg_online_ids();
         let ffmpeg_list = match crate::capture::monitors::screen_devices() {
             Ok(devices) => devices
                 .iter()
@@ -448,7 +461,7 @@ fn create_active(width: u32, height: u32, refresh: u32, before: &[u32]) -> Resul
         };
         unsafe { release(created.display) };
         return Err(anyhow!(
-            "虚拟显示器已创建，但随包 ffmpeg 的屏幕列表里没有出现新屏（displayID={} pixels={}x{} cg_active={cg:?} ffmpeg=[{ffmpeg_list}] before={before:?}）",
+            "虚拟显示器已创建，但随包 ffmpeg 的屏幕列表里没有出现新屏（displayID={} pixels={}x{} cg_active={cg:?} cg_online={cg_online:?} ffmpeg=[{ffmpeg_list}] before={before:?}）",
             created.display_id,
             pixels.0,
             pixels.1
