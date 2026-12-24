@@ -71,11 +71,30 @@ extern "C" {
     fn CGDisplayPixelsHigh(display: u32) -> usize;
 }
 
-// Tauri links with `-nodefaultlibs`, which also drops the libSystem re-export
-// of libdispatch; without an explicit -ldispatch the symbol is undefined.
-#[link(name = "dispatch")]
 extern "C" {
-    fn dispatch_get_main_queue() -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+}
+
+/// `dispatch_get_main_queue` lives in libdispatch, which macOS loads into every
+/// process but whose stub is not on the link line Tauri builds with
+/// (`-nodefaultlibs`, and there is no `libdispatch.tbd` to name). Resolving it
+/// with `dlsym` at runtime keeps the link surface to libSystem.
+fn main_dispatch_queue() -> Option<*mut c_void> {
+    // RTLD_DEFAULT on dyld is (void *)-2.
+    const RTLD_DEFAULT: *mut c_void = (-2isize) as *mut c_void;
+    unsafe {
+        let symbol = dlsym(RTLD_DEFAULT, c"dispatch_get_main_queue".as_ptr());
+        if symbol.is_null() {
+            return None;
+        }
+        let get: unsafe extern "C" fn() -> *mut c_void = std::mem::transmute(symbol);
+        let queue = get();
+        if queue.is_null() {
+            None
+        } else {
+            Some(queue)
+        }
+    }
 }
 
 #[repr(C)]
@@ -203,7 +222,14 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
             return Err(anyhow!("创建虚拟显示描述失败"));
         }
         let name = NSString::from_str(DISPLAY_NAME);
-        let queue: &AnyObject = &*(dispatch_get_main_queue() as *const AnyObject);
+        let queue_ptr = match main_dispatch_queue() {
+            Some(queue) => queue,
+            None => {
+                release(descriptor);
+                return Err(anyhow!("无法取得主线程队列（dispatch_get_main_queue）"));
+            }
+        };
+        let queue: &AnyObject = &*(queue_ptr as *const AnyObject);
         let _: () = msg_send![descriptor, setName: &*name];
         let _: () = msg_send![descriptor, setDispatchQueue: queue];
         let _: () = msg_send![descriptor, setMaxPixelsWide: width];
