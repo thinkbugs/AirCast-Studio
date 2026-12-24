@@ -40,7 +40,7 @@ use tracing::{info, warn};
 
 use crate::capture::monitors::{CaptureSource, DisplayMode};
 
-const DISPLAY_NAME: &str = "AirCast Studio 扩展屏";
+const DISPLAY_NAME: &str = "AirCast Studio Display";
 const VENDOR_ID: u32 = 0x0A1C;
 const PRODUCT_ID: u32 = 0x0001;
 const SERIAL_NUMBER: u32 = 0x0001;
