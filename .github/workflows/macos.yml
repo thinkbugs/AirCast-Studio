@@ -60,6 +60,10 @@ jobs:
           src-tauri/external/ffmpeg-aarch64-apple-darwin -hide_banner -encoders \
             | grep -E "h264_videotoolbox|libx264"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
       - name: Build FairPlay helper for macOS
         run: |
           git clone --depth 1 https://github.com/DiznyP/AirSpan /tmp/airspan
