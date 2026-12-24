@@ -103,3 +103,22 @@ Runner 环境限制导致无法在 CI 完成的部分：
 - 托管 arm64 池容量呈阵发：同一标签可能在数分钟内秒分配，也可能排队 15 分钟被取消（`runner_id=0`，annotation “The job was not acquired by Runner of type hosted”）。`macos-15` 与 `macos-26` 都各有秒分配和被饿死的时候；工作流支持 `gh workflow run macos.yml -f runner=macos-15-intel` 等换成 x64 池（产物名带 `x64`）。
 - Tauri 链接带 `-nodefaultlibs`：`-ldispatch` 在该 SDK 不存在，`dispatch_get_main_queue` 是宏（`&_dispatch_main_q`），必须运行时 dlsym 数据符号。
 - CI 冒烟步骤 `continue-on-error: true`：`grep VD_SMOKE_OK` 失败不会让 job 变红，结果看 job 日志第 14 步与 artifact 里的 `vd_smoke.log`。
+
+## 第三轮（2026-12-24 深夜）：真机 `AVFoundation 没有列出任何屏幕` 修复
+
+真机报错：`AVFoundation 没有列出任何屏幕（ffmpeg 输出：Input/output error | [0] MacBook Pro麦克风 | AVFoundation audio devices:）`。
+原因：`ffmpeg -f avfoundation -list_devices` 先调 `AVCaptureDevice devicesWithMediaType:` 枚举视频设备；App（ad-hoc 签名、无摄像头 TCC）里被拒绝，导致整个列表失败、视频段缺失。而 ffmpeg 源码确认：屏幕设备来自 `CGGetActiveDisplayList`，`Capture screen N` 的 N 就是该表下标，字符串输入 `Capture screen N:none` 不依赖摄像头枚举。
+
+改动：
+- `capture/monitors_mac.rs` 重写：显示器/分辨率/原点全部用 CoreGraphics（`CGGetActiveDisplayList`/`CGDisplayPixelsWide/High`/`CGDisplayBounds`/`CGMainDisplayID`），不再为枚举启动 ffmpeg；`screen:{index}` 与 ffmpeg `Capture screen N` 同源。
+- `capture/screen_mac.rs`：采集输入改为 `-i "Capture screen N:none"`；采集进程退出错误附「屏幕录制/相机」授权提示。
+- `virtual_display_mac.rs`：虚拟屏按 `CGDirectDisplayID` 在活动列表中的位置直接映射为 `Capture screen N`，不再 diff ffmpeg 列表；等待/清理都查 CG 活动列表。
+- `Info.plist`：新增 `NSCameraUsageDescription`（ffmpeg 内部仍会触达 `AVCaptureDevice` 枚举；缺 key 会被 TCC 终止/拦截）。
+
+CI（run `51551058714`，`macos-26` arm64，commit `3c00d21`）：
+- ✅ 编译 / 打包 / 校验 / 上传成功；DMG `AirCast.Studio_1.1.1_aarch64.dmg` 30,364,972 B SHA-256 `3de424305fc80a67dca9341f9099b550b47e4b5d7e5adf21bd03f55c2604ce6a`；zip `AirCast-Studio-1.1.1-macos-arm64.zip` 30,250,216 B SHA-256 `ff38ffc4c277ef30bcd5f814fc33d3d142318955bcab6fd6569fd1a32694edbd`（已更新 release `1.1.1`）。
+- ✅ 冒烟：虚拟屏创建成功（displayID=2，1920×1080）；新 CG 枚举可用（`ffmpeg screens: [(0, "Capture screen 0")]`）。
+- ⚠️ runner 非 GUI 会话仍未把虚拟屏挂入 `CGGetActiveDisplayList`（`cg_active=[1] cg_online=[1]`），因此「虚拟屏进入活动列表 → 投屏页可选 → ffmpeg 采集首帧」仍为真机 NOT-RUN。
+- 另：`macos-15-intel` x64 构建（run `51548600551`）也成功，产物 `AirCast-Studio-macos-x64` 留在该 run 的 artifact，不上 release。
+
+真机待确认：① 显示器/采集源列表正常显示、无 AVFoundation 报错；② 投屏能出画面（首次会要求屏幕录制与摄像头权限）；③ 设置 → 扩展屏启用后，屏幕出现在系统显示器列表与「投屏」页，选它可投、可切分辨率、停用/退出消失。
