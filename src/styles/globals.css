@@ -306,6 +306,15 @@ svg {
   min-width: 0;
 }
 
+/* macOS: native traffic lights sit at the top-left of the overlay title bar. */
+.platform-mac .titlebar {
+  padding-left: 88px;
+}
+
+.platform-mac .win-controls {
+  display: none;
+}
+
 .titlebar h1 {
   font-size: 19px;
   font-weight: 650;

@@ -1,4 +1,23 @@
 {
+  "app": {
+    "windows": [
+      {
+        "title": "AirCast Studio",
+        "label": "main",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 1000,
+        "minHeight": 660,
+        "resizable": true,
+        "fullscreen": false,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "theme": "Dark",
+        "center": true
+      }
+    ]
+  },
   "bundle": {
     "targets": ["app", "dmg"],
     "externalBin": ["external/ffmpeg"],
