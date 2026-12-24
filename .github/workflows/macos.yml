@@ -26,6 +26,9 @@ concurrency:
   group: macos-${{ github.ref }}-${{ inputs.runner || 'push' }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     # Hosted arm64 pool is capacity-constrained at times (queued jobs were
@@ -150,3 +153,19 @@ jobs:
             AirCast-Studio-*-macos-*.zip
             dmg.sha256
             vd_smoke.log
+
+      - name: Publish macOS assets to GitHub Release
+        if: runner.arch == 'ARM64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          DMG_PATH="$(ls "src-tauri/target/${TARGET}/release/bundle/dmg/"*.dmg | head -1)"
+          DMG_ASSET="AirCast.Studio_${VERSION}_aarch64.dmg"
+          cp "$DMG_PATH" "$DMG_ASSET"
+          ZIP="AirCast-Studio-${VERSION}-macos-${ARCH_LABEL}.zip"
+          NOTES=".github/release-notes-${VERSION}.md"
+          gh release upload "${VERSION}" "$DMG_ASSET" "$ZIP" --clobber
+          if [ -f "$NOTES" ]; then
+            gh release edit "${VERSION}" --notes-file "$NOTES"
+          fi

@@ -384,11 +384,19 @@ impl MirrorStream {
                 "Receiver advertises {}x{} at up to {}fps",
                 advertised.width, advertised.height, advertised.max_fps
             );
-            // Encoding past the geometry the receiver advertised costs bandwidth
-            // the receiver will only scale away.
-            width = width.min(advertised.width);
-            height = height.min(advertised.height);
-            fps = fps.min(advertised.max_fps);
+            // Encoding past the geometry the receiver advertised leaves it
+            // nothing it can decode: the macOS receiver shows a black screen
+            // for a Retina panel's native 3456x2234, while the same desktop
+            // scaled inside its advertised 3840x2160 limit displays. Shrink
+            // preserving the source aspect ratio instead of clipping one axis.
+            let scale = (f64::from(advertised.width) / f64::from(width))
+                .min(f64::from(advertised.height) / f64::from(height))
+                .min(1.0);
+            if scale < 1.0 {
+                width = ((f64::from(width) * scale).floor() as u32).max(2);
+                height = ((f64::from(height) * scale).floor() as u32).max(2);
+            }
+            fps = fps.min(advertised.max_fps.max(1));
         }
         // h264 needs even edges, and a receiver that asked for 1080p should not
         // be sent 1081 lines.

@@ -84,7 +84,14 @@ pub fn check(current: &str) -> Result<UpdateInfo, String> {
             release.html_url
         },
         notes: release.body.trim().to_string(),
-        installer: pick_installer(&release.assets),
+        // Only the Windows build can run the NSIS installer this picks. The
+        // macOS release is a DMG: the app checks for a newer version and sends
+        // the user to the release page, never to a Windows .exe.
+        installer: if cfg!(windows) {
+            pick_installer(&release.assets)
+        } else {
+            None
+        },
     })
 }
 

@@ -369,6 +369,7 @@ pub struct EncoderStatus {
     pub x264: bool,
     pub nvenc: bool,
     pub qsv: bool,
+    pub videotoolbox: bool,
 }
 
 static ENCODER_STATUS: std::sync::LazyLock<Mutex<Option<EncoderStatus>>> =
@@ -400,6 +401,7 @@ fn probe_encoders() -> Result<EncoderStatus, String> {
         x264: probe.x264,
         nvenc: probe.nvenc,
         qsv: probe.qsv,
+        videotoolbox: probe.videotoolbox,
     })
 }
 

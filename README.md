@@ -186,7 +186,7 @@ macOS（Apple Silicon，13.3 及以上）由 GitHub Actions 的 `macos-26` 任�
   - DLNA 接收播放依赖 Windows Media Foundation，macOS 上暂不可用（进程内会给出明确提示）；DLNA 投送、AirPlay/浏览器接收、媒体投送、文件传送、设备发现可用。
   - 接收端本地音频输出只接了 Windows waveOut：AirPlay 接收画面可看，声音暂不出（不拒绝对话，仅丢弃音频样本）；镜像音频同样只计数不出声。
   - 更新检查可用，但安装需从发布页手动下载 DMG；首次使用会请求「本地网络」权限（Info.plist 已声明用途）。
-- **重建**：推送到 `main` 或手动运行 `macOS build` 工作流；产物在 Actions artifact `AirCast-Studio-macos-arm64`。
+- **重建**：推送到 `main` 或手动运行 `macOS build` 工作流；产物在 Actions artifact `AirCast-Studio-macos-arm64`，并自动更新到对应版本的 GitHub Release（arm64 产物会覆盖同名 DMG/zip）。
 
 ## 许可
 

@@ -564,7 +564,7 @@ impl MirrorSession {
                 }),
                 eiv: [0u8; 16],
                 shared_secret,
-                display: advert.display,
+                display: session.display.or(advert.display),
                 name: advert.name,
             });
         }
@@ -1182,13 +1182,18 @@ fn read_key(bytes: &[u8]) -> Option<[u8; 32]> {
     Some(key)
 }
 
-fn read_display(plist: &Plist) -> Option<Display> {
+pub(crate) fn read_display(plist: &Plist) -> Option<Display> {
     let display = plist
         .get("displays")
         .and_then(Plist::as_array)
         .and_then(|list| list.first())?;
-    let width = display.get("width").and_then(Plist::as_i64)? as u32;
-    let height = display.get("height").and_then(Plist::as_i64)? as u32;
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| display.get(key).and_then(Plist::as_i64))
+            .filter(|value| *value > 0)
+    };
+    let width = pick(&["widthPixelsMax", "widthPixels", "width"])? as u32;
+    let height = pick(&["heightPixelsMax", "heightPixels", "height"])? as u32;
     let max_fps = display
         .get("maxFPS")
         .and_then(Plist::as_i64)

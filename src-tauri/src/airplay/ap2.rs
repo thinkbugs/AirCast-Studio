@@ -173,6 +173,10 @@ pub struct Session {
     /// of the session: receivers that publish events stop answering when it is
     /// missing, and some will not start rendering until it is connected.
     pub event: Option<TcpStream>,
+    /// The receiver's screen as it names it in the control SETUP reply or its
+    /// post-SETUP `/info`: the sender must not encode above this or the
+    /// receiver has nothing it can decode.
+    pub display: Option<crate::airplay::handshake::Display>,
     /// The gPTP grandmaster this session promised. It stops when the session
     /// drops.
     #[allow(dead_code)]
@@ -285,6 +289,31 @@ pub fn negotiate(control: &mut Control, request: &Request<'_>) -> Result<Session
     // cannot read; treating an unparsable reply as "no clock named" keeps the
     // session running on the sender's own clock.
     let setup_reply = response.plist("control SETUP").ok();
+    let mut display = setup_reply.as_ref().and_then(|reply| {
+        reply
+            .get("info")
+            .and_then(crate::airplay::handshake::read_display)
+            .or_else(|| crate::airplay::handshake::read_display(reply))
+    });
+    if display.is_none() {
+        // macOS names its screens in the encrypted /info the sender can read
+        // only after the session exists, not in the unauthenticated advert.
+        let headers = [
+            ("Accept", "application/x-apple-binary-plist".to_string()),
+            ("User-Agent", "AirPlay/320.20".to_string()),
+        ];
+        if let Ok(info) = control.http("GET", "/info", &headers, &[]) {
+            if let Ok(plist) = info.plist("GET /info") {
+                display = crate::airplay::handshake::read_display(&plist);
+            }
+        }
+    }
+    if let Some(display) = display {
+        let (dw, dh, dfps) = (display.width, display.height, display.max_fps);
+        tracing::info!(
+            "receiver display: {dw}x{dh} at up to {dfps}fps (from the session)"
+        );
+    }
     let received = parse_u64(response.header("X-Apple-RequestReceivedTimestamp"));
     let processing = parse_u64(response.header("X-Apple-ProcessingTime"));
     // The header names the instant the SETUP landed on the receiver's clock,
@@ -444,6 +473,7 @@ pub fn negotiate(control: &mut Control, request: &Request<'_>) -> Result<Session
         media,
         audio,
         event,
+        display,
         ptp,
         ntp,
     })

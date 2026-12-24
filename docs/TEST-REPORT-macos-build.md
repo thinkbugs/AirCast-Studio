@@ -159,3 +159,80 @@ CI（run `51557284735`，`macos-26` arm64）冒烟仍通过：`enabled display=S
 产物已更新 release `1.1.1`：DMG 30,365,576 B SHA-256 `3e1966a1753eddcf3a53f6ee36706cffa19b751cc35c2b068faba5c10d6004a5`；zip 30,249,965 B SHA-256 `3c848c85ff29ac052700c307bb3b893e7878714dd20c4a0291055d40c8f9c03d`。
 
 真机待确认：启用扩展屏是否挂载成功、选它投屏出画面、切换分辨率、停用消失。
+
+## 第六轮（2026-12-24 晚）：真机（Apple Silicon / macOS 27.3）验证与修复
+
+把构建交给一台真实 Apple Silicon Mac（M1 Max，主屏 Retina 3456×2234，逻辑 1728×1117）后，本地复现并修复了以下问题。
+
+### 1. 虚拟扩展屏创建成功但不进入活动显示器列表
+
+真机复现（`8bc48f8`）：`displayID=16 pixels=1920x1080 cg_active=[1] cg_online=[1] cfg[begin=0 mirror=0 mode=0 origin=0 complete=0 mirrors=0 modes=[...1920x1080/1920x1080...]]`，事务全 0 且模式已选中，新屏始终不在在线列表。
+对照 OpenDisplay 的实现与探针验证，根因是 **macOS 按 vendor/product/serial 记住显示器身份及其保存的显示配置**：旧版本使用的身份 `vendor=0x0A1C product=0x0001 serial=0x0001` 在本机被保存为敌意状态（`/Library/Preferences/com.apple.windowserver.displays.plist` 中留有对应虚拟屏的离线/失败记录），之后用同一身份创建虽然返回 displayID、分辨率模式也正确，但 WindowServer 永不把它挂进在线/活动列表；换新身份后创建后 0.05s 即 active=1/online=1。
+
+改动（`virtual_display_mac.rs`）：
+- 起始身份改为 `vendor=0x4143 product=0x5354 serial=0x0001`，避开旧版本可能已污染的身份。
+- 失败时自动回退：每次尝试 product+1、serial+1（同时变化，覆盖按 product 或 serial 记忆的版本），最多 4 个身份；失败身份释放后重试，最终错误里保留各身份的诊断。
+- 兼容旧逻辑：仍做 1.5s 等待 + 显示配置事务（解除镜像 / 选模式 / 摆到主屏右侧）、1× 模式；等待活动列表改为 3s。
+
+### 2. ffmpeg 屏幕采集缺少输入像素格式（真机必现）
+
+`screen_mac.rs` 原来只传 `-f avfoundation -i "Capture screen N:none"`，AVFoundation 默认选 `yuv420p`，真机报
+`Selected pixel format (yuv420p) is not supported by the input device. Supported pixel formats: uyvy422 yuyv422 nv12 0rgb bgr0`。
+补 `-pixel_format bgr0` 后采集正常；实测虚拟屏 1920×1080 与主屏 3456×2234 均可输出完整帧。
+
+### 3. Retina 主屏采集尺寸错位
+
+`monitors_mac.rs` 的 `pixels()` 之前用 `CGDisplayPixelsWide/High`，在 Retina 上返回逻辑点 1728×1117，而 ffmpeg 实际送出物理像素 3456×2234（2 帧 = 61,765,632 B），读取线程按错误帧长切分会直接花屏/卡死。
+改为读当前 `CGDisplayMode` 的 `CGDisplayModeGetPixelWidth/Height`（失败再回退 `CGDisplayPixelsWide/High`）；`CGDisplayBounds` 仍用逻辑坐标做摆位。修复后 `list_capture_sources` 主屏返回 3456×2234，与采集帧一致。
+
+### 4. 编码能力 UI 补上 VideoToolbox
+
+macOS 上「自动」实际使用 `h264_videotoolbox`，但 `EncoderStatus` 没有暴露该字段，状态栏错误显示「x264 软件编码」。`get_encoder_status` 新增 `videotoolbox`，状态栏与设置页（编码器下拉、编码能力列表）相应展示；真机状态栏显示「VideoToolbox 可用」。
+
+### 真机验证结果（本机 Apple Silicon，macOS 27.3）
+
+- `vd_smoke`：`enabled display=Some((1920,1080)) source=Some("screen:1")`、`cg_active=[1, virtual]`、`主屏幕 3456x2234`、`AirCast Studio 扩展屏 1920x1080 virtual=true`、`disabled enabled=false after`、`VD_SMOKE_OK`。
+- 端到端（Rust `ScreenCapture`）：主屏采集 3456×2234 帧非全黑；虚拟屏 1920×1080 采集成功；切到 1280×720 后重建并采集成功；停用后活动列表恢复为主屏。
+- 编码：ffmpeg 采集主屏 → `h264_videotoolbox` 编码 30 帧成功（3456×2234 yuv420p H.264）。
+- 完整 `npm run build` + `tauri build --target aarch64-apple-darwin` 成功生成 `.app` 与 DMG，ad-hoc 签名通过；SDK 自身启动、圆角窗口、状态栏「VideoToolbox 可用」、投屏页显示「AirCast Studio 扩展屏」正常。
+- 仍未真机验证（NOT-RUN）：真实 AirPlay 接收端投屏全链路（握手/首帧）、AirPlay 接收端启动与画面预览、DLNA/文件传送、外部显示器的采集权限弹窗。
+
+### 5. 投屏到 macOS 接收端（iMacX）0 fps / 无画面：VideoToolbox 起播延迟撞上 6 帧积压上限
+
+真机反馈「正在投屏到 imax，但没有画面」：界面显示正在镜像 `iMacX 192.168.0.103:7000`，但帧率 0.0 fps、已发送 0.0 MB、已采集帧停在 6、丢帧持续增长。
+现场与调试探针确认：
+- 握手成功、`iMacX` 正常进入镜像会话；采集 ffmpeg 正常输出 3456×2234 帧；编码器命令为 `h264_videotoolbox`。
+- `h264_videotoolbox` 硬件编码器在启动时会先缓冲约 7 帧才输出第一个 access unit；而 `pipeline::run_capture_loop` 的 `MAX_BACKLOG_FRAMES = 6` 在已喂 6 帧、尚未收到任何输出时就把后续帧全部丢弃，导致编码器永远等不到第 7 帧、不输出任何数据，形成死锁（`frames_captured=6, frames_dropped` 持续增长, `access_units_sent=0`）。
+
+改动：
+- `capture/encoder.rs` 增加 `VideoEncoder::backlog_limit()`：`h264_videotoolbox` 返回 30 帧，其余编码器保持 6 帧（`MAX_BACKLOG_FRAMES`）。
+- `stream/pipeline.rs` 的积压门限改用 `encoder.backlog_limit()`。
+
+真机端到端验证（debug 探针，真实屏幕 3456×2234 → iMacX）：
+- 修复前：6 帧后停摆，`sent=0`，丢帧持续增长。
+- 修复后：30fps 稳定输出，约 8 秒会话 `captured=212, sent=205, dropped=0, stalled=0`，码率约 4.1 Mbps，TEARDOWN 被接收端 200 确认。
+
+注意：macOS 会按代码签名/应用哈希归属「屏幕录制」授权；每次重新 ad-hoc 签名构建后的 `.app` 首次投屏会再次弹出系统授权提示，需在「系统设置 → 隐私与安全性 → 屏幕录制」允许 AirCast Studio（并重启应用）后，采集才能出帧。
+
+### 6. iMacX 黑屏 → 有画面但画面冻结：接收端显示器能力未解析 + ffmpeg 重复第一帧
+
+真机反馈「投屏到 iMacX 没画面」/「有画面但不动」，按变量对照定位出两处：
+
+**黑屏：没有按接收端声明的显示器能力裁剪分辨率。**
+Windows 验证机屏幕为 1920×1080，macOS 主屏为 Retina 3456×2234。iMacX 的显示器能力不在未认证 `/info` 里，而在 control SETUP 回复的 `info.displays`（以及会话内加密 `/info`）中，实测返回 `3840×2160 @ 60fps`。原代码只读了 mDNS `/info`（iMacX 没有 `displays`），因此按本机原生 3456×2234 推流，iMacX 黑屏；把输出等比限制在声明范围内（3340×2160）后 iMacX 出现画面。
+
+改动：
+- `handshake.rs`：`read_display` 改为 `pub(crate)`，宽度/高度兼容 `widthPixelsMax` / `widthPixels` / `width`（高度同理）；AP2 分支把 session 解析到的 display 传给 `MirrorSession`。
+- `ap2.rs`：从 control SETUP 回复的 `info`（失败时回退到会话内 `GET /info`）解析 `displays`，日志输出 `receiver display: WxH at up to Nfps (from the session)`。
+- `stream/mirror.rs`：收到接收端能力后按源宽高比等比缩小（不再单轴裁剪），并限制 fps 不超过声明值，再按偶数对齐。
+
+**冻结：ffmpeg AVFoundation 屏幕采集的 rawvideo 输出默认 vsync 重复第一帧。**
+输入帧实际在变化（同一命令加 `-vf showinfo`，10 帧 checksum 各不相同），但默认输出到 rawvideo/PNG 时 5 帧哈希完全相同——同一进程内只有第一帧被反复送出。本机验证：
+- `-f ps_mode`/`-vsync` 未禁用的旧命令：5 帧 SHA-256 全相同（唯一帧数 1）。
+- 加 `-fps_mode passthrough`（输出侧）后：5 帧 SHA-256 全部不同（唯一帧数 5）。
+- 对 iMacX 实投置顶动画测试窗口（变色背景 + 移动方块 + 时钟数字）：修正前只有首帧不动；修正后用户确认画面在动。
+
+改动：
+- `capture/screen_mac.rs`：`-i "Capture screen N:none"` 后增加 `-fps_mode passthrough`。
+
+另做了 A/B，确认与音频协商、编码器（VideoToolbox/x264 都复现冻结）、帧时间戳时钟域均无关（关闭音频/全帧关键帧/改 NTP 世界时钟/NTP 时钟锚点、加 100ms 提前量都不改变“只有第一帧”现象）。

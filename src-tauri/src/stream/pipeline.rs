@@ -16,10 +16,12 @@ use crate::capture::encoder::VideoEncoder;
 use crate::capture::screen::ScreenCapture;
 use crate::stream::session::StreamStats;
 
-/// Frames allowed between capture and encoder output: the pictures the encoder
-/// still holds plus the one the access-unit grouper keeps back. Below the
-/// encoder's own fill the gate would starve it and nothing would ever come out;
-/// above it the viewer is watching history. Six frames is ~200ms at 30fps.
+/// Frames allowed between capture and encoder output for encoders that emit at
+/// zerolatency: the pictures the encoder still holds plus the one the
+/// access-unit grouper keeps back. Below the encoder's own fill the gate would
+/// starve it and nothing would ever come out; above it the viewer is watching
+/// history. `VideoEncoder::backlog_limit` raises this for encoders with a
+/// deeper startup pipeline (VideoToolbox holds ~7 frames).
 pub(crate) const MAX_BACKLOG_FRAMES: usize = 6;
 
 /// An access unit plus the wall-clock time its frame left the screen capture.
@@ -91,6 +93,7 @@ pub(crate) fn run_capture_loop(
     let mut fed = 0u64;
     let mut dropped = 0u64;
     let trace = std::env::var_os("HORIZON_SEND_TRACE").is_some();
+    let max_backlog = encoder.backlog_limit();
     let mut report = Instant::now();
     let mut last_fed = 0u64;
     let mut late = 0u64;
@@ -144,7 +147,7 @@ pub(crate) fn run_capture_loop(
         // time, so the queue length is its backlog. Past a few frames the viewer
         // is watching history, so the newest pixels replace what is not encoded
         // yet instead of queueing behind it.
-        if clock.lock().unwrap().len() >= MAX_BACKLOG_FRAMES {
+        if clock.lock().unwrap().len() >= max_backlog {
             dropped += 1;
             stats.lock().unwrap().frames_dropped = dropped;
             continue;

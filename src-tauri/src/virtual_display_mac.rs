@@ -41,9 +41,18 @@ use tracing::{info, warn};
 use crate::capture::monitors::{CaptureSource, DisplayMode};
 
 const DISPLAY_NAME: &str = "AirCast Studio Display";
-const VENDOR_ID: u32 = 0x0A1C;
-const PRODUCT_ID: u32 = 0x0001;
+/// macOS remembers per-display state (arrangement, "Stop Extending", failed
+/// configurations) keyed by vendor/product/serial. An identity whose saved
+/// state is hostile is created successfully but never joins the active display
+/// list again, so earlier builds that used 0x0A1C/0x0001/0x0001 could poison it
+/// on machines that ran them. Start on a fresh identity and fall back to the
+/// next one when WindowServer still refuses to publish the display; both
+/// product and serial move because some macOS versions key the state on the
+/// product rather than the serial.
+const VENDOR_ID: u32 = 0x4143;
+const PRODUCT_ID: u32 = 0x5354;
 const SERIAL_NUMBER: u32 = 0x0001;
+const IDENTITY_ATTEMPTS: u32 = 4;
 const DEFAULT_WIDTH: u32 = 1920;
 const DEFAULT_HEIGHT: u32 = 1080;
 const DEFAULT_REFRESH: u32 = 60;
@@ -67,8 +76,6 @@ extern "C" {
         master_display: u32,
     ) -> i32;
     fn CGCompleteDisplayConfiguration(config: *mut c_void, option: u32) -> i32;
-    fn CGDisplayPixelsWide(display: u32) -> usize;
-    fn CGDisplayPixelsHigh(display: u32) -> usize;
     /// The display this one mirrors, or 0 (`kCGNullDirectDisplay`) when it is
     /// not in a mirror set.
     fn CGDisplayMirrorsDisplay(display: u32) -> u32;
@@ -380,7 +387,13 @@ struct Created {
 
 /// Create the `CGVirtualDisplay` and apply one mode. Runs inside an autorelease
 /// pool so the temporary descriptor/settings/array do not leak.
-fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Created> {
+fn create_virtual_display(
+    width: u32,
+    height: u32,
+    refresh: u32,
+    product_id: u32,
+    serial_number: u32,
+) -> Result<Created> {
     let descriptor_cls = AnyClass::get(c"CGVirtualDisplayDescriptor")
         .ok_or_else(|| anyhow!("系统不提供 CGVirtualDisplayDescriptor（需要 macOS 13 及以上）"))?;
     let display_cls =
@@ -410,9 +423,9 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
         let _: () = msg_send![descriptor, setMaxPixelsWide: width];
         let _: () = msg_send![descriptor, setMaxPixelsHigh: height];
         let _: () = msg_send![descriptor, setVendorID: VENDOR_ID];
-        let _: () = msg_send![descriptor, setProductID: PRODUCT_ID];
-        let _: () = msg_send![descriptor, setSerialNumber: SERIAL_NUMBER];
-        let _: () = msg_send![descriptor, setSerialNum: SERIAL_NUMBER];
+        let _: () = msg_send![descriptor, setProductID: product_id];
+        let _: () = msg_send![descriptor, setSerialNumber: serial_number];
+        let _: () = msg_send![descriptor, setSerialNum: serial_number];
         // A zero physical size (the descriptor default) leaves WindowServer
         // refusing to attach the screen: every working implementation sets a
         // millimetre size and the sRGB primaries. 110 dpi keeps the size sane.
@@ -485,7 +498,35 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
 }
 
 fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
-    let created = create_virtual_display(width, height, refresh)?;
+    let mut failures = Vec::new();
+    for attempt in 0..IDENTITY_ATTEMPTS {
+        let product_id = PRODUCT_ID + attempt;
+        let serial_number = SERIAL_NUMBER + attempt;
+        match create_active_with_identity(width, height, refresh, product_id, serial_number) {
+            Ok(active) => return Ok(active),
+            Err(error) => {
+                let note = format!(
+                    "vendor=0x{VENDOR_ID:04x} product=0x{product_id:04x} serial=0x{serial_number:04x}: {error:#}"
+                );
+                warn!("virtual display identity attempt {attempt} failed: {note}");
+                failures.push(note);
+            }
+        }
+    }
+    Err(anyhow!(
+        "无法让虚拟显示器进入活动显示器列表（已尝试 {IDENTITY_ATTEMPTS} 个显示器身份）：{}",
+        failures.join("；")
+    ))
+}
+
+fn create_active_with_identity(
+    width: u32,
+    height: u32,
+    refresh: u32,
+    product_id: u32,
+    serial_number: u32,
+) -> Result<Active> {
+    let created = create_virtual_display(width, height, refresh, product_id, serial_number)?;
     // WindowServer publishes the new display asynchronously; the display
     // configuration transaction is only accepted once it has settled.
     std::thread::sleep(Duration::from_millis(1500));
@@ -493,19 +534,16 @@ fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
         Ok(note) => note,
         Err(error) => {
             unsafe { release(created.display) };
+            wait_for_display_gone(created.display_id);
             return Err(anyhow!("无法把虚拟显示器设为扩展屏：{error}"));
         }
     };
     let Some(index) = wait_for_active_index(created.display_id) else {
-        let pixels = unsafe {
-            (
-                CGDisplayPixelsWide(created.display_id),
-                CGDisplayPixelsHigh(created.display_id),
-            )
-        };
+        let pixels = crate::capture::monitors::pixels(created.display_id);
         let active = crate::capture::monitors::active_display_ids();
         let online = cg_online_ids();
         unsafe { release(created.display) };
+        wait_for_display_gone(created.display_id);
         return Err(anyhow!(
             "虚拟显示器已创建，但没有进入活动显示器列表（displayID={} pixels={}x{} cg_active={active:?} cg_online={online:?} cfg[{config_note}]）",
             created.display_id,
@@ -526,8 +564,17 @@ fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
         );
     }
     info!(
-        "virtual display created: displayID={} screen={} {}x{}@{} at {},{}",
-        created.display_id, source.id, source.width, source.height, refresh, source.x, source.y
+        "virtual display created: displayID={} screen={} {}x{}@{} at {},{} identity=0x{:04x}/0x{:04x}/0x{:04x}",
+        created.display_id,
+        source.id,
+        source.width,
+        source.height,
+        refresh,
+        source.x,
+        source.y,
+        VENDOR_ID,
+        product_id,
+        serial_number
     );
     Ok(Active {
         display: created.display,
@@ -540,7 +587,7 @@ fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
 /// its position in `CGGetActiveDisplayList` — the N ffmpeg's "Capture screen N"
 /// parses, so no second enumeration has to agree with this one.
 fn wait_for_active_index(display_id: u32) -> Option<u32> {
-    for _ in 0..24 {
+    for _ in 0..12 {
         if let Ok(devices) = crate::capture::monitors::screen_devices() {
             if let Some(device) = devices
                 .into_iter()

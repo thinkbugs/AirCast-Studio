@@ -71,12 +71,24 @@ impl ScreenCapture {
             "error".to_string(),
             "-f".to_string(),
             "avfoundation".to_string(),
+            // The screen input does not offer yuv420p (ffmpeg's default, which
+            // makes it fail with "Selected pixel format is not supported");
+            // its list is uyvy422/yuyv422/nv12/0rgb/bgr0. bgr0 converts to the
+            // bgra rawvideo output with no colour matrix in the path.
+            "-pixel_format".to_string(),
+            "bgr0".to_string(),
             "-capture_cursor".to_string(),
             "1".to_string(),
             "-framerate".to_string(),
             CAPTURE_FPS.to_string(),
             "-i".to_string(),
             input,
+            // AVFoundation screen frames carry no usable constant rate for
+            // ffmpeg's default vsync: the output muxer repeats the first frame
+            // for every later one, so the cast shows one frozen picture while
+            // the input itself is changing (`showinfo` checksums differ).
+            "-fps_mode".to_string(),
+            "passthrough".to_string(),
             "-an".to_string(),
             "-f".to_string(),
             "rawvideo".to_string(),

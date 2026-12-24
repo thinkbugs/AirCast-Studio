@@ -82,8 +82,25 @@ pub async fn install_update(app: AppHandle, path: String) -> Result<(), String> 
 
 #[tauri::command]
 pub async fn open_releases() -> Result<(), String> {
-    std::process::Command::new("explorer")
-        .arg(update::RELEASES_PAGE)
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(update::RELEASES_PAGE);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(update::RELEASES_PAGE);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(update::RELEASES_PAGE);
+        command
+    };
+    command
         .spawn()
         .map_err(|e| format!("无法打开浏览器：{e}"))?;
     Ok(())

@@ -141,6 +141,20 @@ impl EncoderType {
 }
 
 impl VideoEncoder {
+    /// Pictures the pump may leave waiting for encoder output before it starts
+    /// dropping. Audio/video encoders that run at zerolatency emit within a
+    /// frame or two, but VideoToolbox's hardware H.264 encoder holds the first
+    /// six to eight pictures before it emits anything; the old six-frame gate
+    /// filled up and stopped feeding exactly before that first output, so the
+    /// encoder waited for frames that the pump would never send.
+    pub fn backlog_limit(&self) -> usize {
+        if self.encoder_type.as_str() == "h264_videotoolbox" {
+            30
+        } else {
+            6
+        }
+    }
+
     pub fn new(
         input_width: u32,
         input_height: u32,

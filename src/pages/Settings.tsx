@@ -14,6 +14,7 @@ interface EncoderStatus {
   x264: boolean;
   nvenc: boolean;
   qsv: boolean;
+  videotoolbox: boolean;
 }
 
 interface UpdateInfo {
@@ -67,6 +68,7 @@ export default function Settings() {
   const [vddConfirmUninstall, setVddConfirmUninstall] = useState(false);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
   const [updateBusy, setUpdateBusy] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
@@ -249,7 +251,13 @@ export default function Settings() {
     settings.source !== "primary" && !sources.some((s) => s.id === settings.source);
 
   const encoders: { value: EncoderChoice; label: string; available: boolean }[] = [
-    { value: "auto", label: "自动（软件编码，延迟最低）", available: true },
+    {
+      value: "auto",
+      label: encoderStatus?.videotoolbox
+        ? "自动（VideoToolbox 硬件编码）"
+        : "自动（软件编码，延迟最低）",
+      available: true,
+    },
     { value: "x264", label: "x264（软件）", available: encoderStatus?.x264 ?? true },
     { value: "nvenc", label: "NVIDIA NVENC", available: encoderStatus?.nvenc ?? false },
     { value: "qsv", label: "Intel Quick Sync", available: encoderStatus?.qsv ?? false },
@@ -260,7 +268,15 @@ export default function Settings() {
       key: "x264",
       label: "x264（软件编码）",
       on: encoderStatus?.x264 ?? false,
-      note: "所有机器都有；「自动」用的就是它。",
+      note: encoderStatus?.videotoolbox
+        ? "软件编码，兼容性最好。"
+        : "所有机器都有；「自动」用的就是它。",
+    },
+    {
+      key: "videotoolbox",
+      label: "VideoToolbox（硬件编码）",
+      on: encoderStatus?.videotoolbox ?? false,
+      note: "macOS 硬件编码，占用 CPU 最低。",
     },
     {
       key: "nvenc",
@@ -413,7 +429,7 @@ export default function Settings() {
               <div className="field-main">
                 <label htmlFor="encoder">编码器</label>
                 <p className="field-hint">
-                  探测没能打开的编码器会标成「不可用」并禁止选择；「自动」永远可用，它走软件编码。
+                  探测没能打开的编码器会标成「不可用」并禁止选择；「自动」优先使用可用的硬件编码，否则回退软件编码。
                 </p>
               </div>
               <div className="field-control">
@@ -724,7 +740,11 @@ export default function Settings() {
                 <pre className="update-notes">{update.notes}</pre>
               )}
               {update?.hasUpdate && !update.installer && (
-                <p className="field-hint">这个版本还没有 Windows 安装包，请到发布页获取。</p>
+                <p className="field-hint">
+                  {isMac
+                    ? "请到发布页下载 macOS 版 DMG，挂载后把 AirCast Studio 拖进「应用程序」完成更新。"
+                    : "这个版本还没有 Windows 安装包，请到发布页获取。"}
+                </p>
               )}
 
               {progress && !progress.done && (
@@ -743,6 +763,13 @@ export default function Settings() {
                     {progress
                       ? `下载中 ${Math.round((progress.downloaded / 1024 / 1024) * 10) / 10} MB`
                       : `下载并安装 v${update.latest}`}
+                  </button>
+                ) : update?.hasUpdate ? (
+                  <button
+                    className="btn primary"
+                    onClick={() => void invoke("open_releases")}
+                  >
+                    打开发布页下载
                   </button>
                 ) : (
                   <button

@@ -81,6 +81,14 @@ extern "C" {
     fn CGDisplayPixelsWide(display: u32) -> usize;
     fn CGDisplayPixelsHigh(display: u32) -> usize;
     fn CGDisplayBounds(display: u32) -> CGRect;
+    fn CGDisplayCopyDisplayMode(display: u32) -> *const std::ffi::c_void;
+    fn CGDisplayModeGetPixelWidth(mode: *const std::ffi::c_void) -> usize;
+    fn CGDisplayModeGetPixelHeight(mode: *const std::ffi::c_void) -> usize;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: *const std::ffi::c_void);
 }
 
 /// The active displays in the order ffmpeg indexes them.
@@ -94,10 +102,25 @@ pub fn active_display_ids() -> Vec<u32> {
     ids[..(count as usize).min(ids.len())].to_vec()
 }
 
+/// The framebuffer size in physical pixels. On Retina panels
+/// `CGDisplayPixelsWide/High` report points (1728×1117 here) while the screen
+/// capture feeds the backing pixels (3456×2234); the reader's frame buffer and
+/// the encoder must use the size ffmpeg actually emits.
 pub fn pixels(display_id: u32) -> (u32, u32) {
-    let width = unsafe { CGDisplayPixelsWide(display_id) };
-    let height = unsafe { CGDisplayPixelsHigh(display_id) };
-    (width as u32, height as u32)
+    unsafe {
+        let mode = CGDisplayCopyDisplayMode(display_id);
+        if !mode.is_null() {
+            let width = CGDisplayModeGetPixelWidth(mode) as u32;
+            let height = CGDisplayModeGetPixelHeight(mode) as u32;
+            CFRelease(mode);
+            if width > 0 && height > 0 {
+                return (width, height);
+            }
+        }
+        let width = CGDisplayPixelsWide(display_id);
+        let height = CGDisplayPixelsHigh(display_id);
+        (width as u32, height as u32)
+    }
 }
 
 fn bounds(display_id: u32) -> (i32, i32) {

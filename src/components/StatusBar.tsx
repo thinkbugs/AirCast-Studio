@@ -7,6 +7,7 @@ interface EncoderStatus {
   x264: boolean;
   nvenc: boolean;
   qsv: boolean;
+  videotoolbox: boolean;
 }
 
 interface StatusBarProps {
@@ -81,5 +82,6 @@ function encoderLabel(encoder: EncoderStatus | null): string {
   if (!encoder) return "编码器探测中";
   if (encoder.nvenc) return "NVENC 可用";
   if (encoder.qsv) return "Quick Sync 可用";
+  if (encoder.videotoolbox) return "VideoToolbox 可用";
   return encoder.x264 ? "x264 软件编码" : "编码器未知";
 }
