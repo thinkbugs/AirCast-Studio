@@ -58,8 +58,11 @@ fn ffmpeg() -> std::path::PathBuf {
 /// treated as a failure.
 fn run_ffmpeg(args: &[&str]) -> (bool, String) {
     let mut command = Command::new(ffmpeg());
+    // Keep this in step with the invocation the CI smoke ran by hand: the
+    // device list is printed at the default log level, and adding `-nostdin`
+    // or an explicit level here made AVFoundation fail to enumerate.
     command
-        .args(["-hide_banner", "-nostdin"])
+        .args(["-hide_banner"])
         .args(args)
         .stdin(std::process::Stdio::null());
     #[cfg(windows)]
@@ -81,8 +84,6 @@ fn run_ffmpeg(args: &[&str]) -> (bool, String) {
 /// The screen entries in ffmpeg's AVFoundation device list, in index order.
 pub fn screen_devices() -> Result<Vec<ScreenDevice>> {
     let (_ok, text) = run_ffmpeg(&[
-        "-loglevel",
-        "info",
         "-f",
         "avfoundation",
         "-list_devices",
@@ -152,8 +153,6 @@ pub fn resolve_device(selector: Option<&str>) -> Result<ScreenDevice> {
 pub fn probe_size(device_index: u32) -> Result<(u32, u32)> {
     let input = format!("{device_index}:none");
     let (_ok, text) = run_ffmpeg(&[
-        "-loglevel",
-        "info",
         "-f",
         "avfoundation",
         "-capture_cursor",
