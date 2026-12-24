@@ -60,3 +60,46 @@
 - GitHub 托管 macOS arm64 池在 2026-12-24 曾容量紧张：`macos-14`/`macos-15` 的作业排队 15 分钟未分配 runner 后被取消（annotation: “The job was not acquired by Runner of type hosted”），换 `macos-26` 后立即分配。工作流已固定在 `macos-26` 并断言 `uname -m = arm64`。
 - `macos-26` 镜像没有预装 Go，构建 FairPlay helper 前必须 `actions/setup-go@v5`。
 - 发布时未新建 release：DMG/zip 追加到已有的 `1.1.1`，避免把 Windows 更新器读取的 `releases/latest` 指向一个没有 `latest.json`/安装包的新发布。
+
+## 第二轮（2026-12-24 晚）：圆角窗口、AirPlay 接收修复、macOS 虚拟扩展屏
+
+真机反馈带来三项修改，另把工作流改为可按 runner 标签派发并自动适配 arm64/x64。
+
+| 项 | 改动 | 验证 |
+| --- | --- | --- |
+| 主窗口圆角 | `app.windows` 在 macOS 覆盖为 `decorations: true` + `titleBarStyle: "Overlay"` + `hiddenTitle: true`，圆角/阴影/红绿灯由系统渲染；前端加 `platform-mac` 类隐藏 Windows 三键并给红绿灯留 88px | ✅ 配置经本地 `cargo check` 解析、CI 构建成功；⚠️ 真机外观待用户确认 |
+| AirPlay 接收 `i/o error` | 根因不是 5000 端口（`bind` 已有随机端口回退），而是 macOS 5353 需 `SO_REUSEPORT` 才能与系统 mDNSResponder 共享：`discovery.rs` 在 unix 加 `set_reuse_port`；组播 join 失败回退默认接口；socket 失败细节带入 UI 提示 | ✅ Windows/macOS 编译通过；⚠️ 真机接收启动 NOT-RUN（见下） |
+| macOS 虚拟扩展屏（方案 A） | `virtual_display_mac.rs` 用 `objc2` 调私有 `CGVirtualDisplay*`：descriptor → `initWithDescriptor:` → 解除镜像（`CGDisplayMirrorsDisplay` 读回，非镜像态容错）→ 1× 模式（`hiDPI=0`，帧缓冲=所选分辨率）→ 持有对象保活、释放即移除。`dispatch_get_main_queue` 是宏：`dlsym` 查 `_dispatch_main_q`（RTLD_DEFAULT → dlopen libdispatch/libSystem）。创建前后 diff ffmpeg 屏幕列表得到 `Capture screen N`，包装为 `CaptureSource{virtual_display:true}`；改分辨率会重建显示器；Settings 显示「内置（CoreGraphics 虚拟显示器）」并隐藏安装/卸载 | ✅ 编译链接通过；✅ CI 冒烟：虚拟屏对象创建成功（displayID=2）、`applySettings` 1920×1080 成功；⚠️ 枚举/采集 NOT-RUN（见下） |
+| 工作流 | `workflow_dispatch` 增加 `runner` 输入、并发组按 runner 隔离、按 `uname -m` 自动选择 `aarch64-apple-darwin`/`x86_64-apple-darwin`、ffmpeg 资产与 Go 架构 | ✅ 多次构建成功（`macos-26`、`macos-15`、`macos-15-intel` 入池情况见注意事项） |
+
+最终构建：run `51531918145`（`macos-15`, arm64, commit `91e9c34`），
+DMG `AirCast.Studio_1.1.1_aarch64.dmg` 30,736,540 B，SHA-256 `5da44a15b7f4b7fa2c29f3ed69527d46fcfcf0158b731b19b9dd1df26225a4b9`；
+zip `AirCast-Studio-1.1.1-macos-arm64.zip` 30,619,369 B，SHA-256 `c4bd16c46cc378e8102f7ea52269e45a07f484c62989026c456300688b3968ff`。均挂在 release `1.1.1`。
+
+### 冒烟（`examples/vd_smoke.rs`）在 CI runner 上的结果
+
+```
+vd_smoke: before Ok((false, None))
+vd_smoke: enable FAILED: 虚拟显示器已创建，但随包 ffmpeg 的屏幕列表里没有出现新屏
+  （displayID=2 pixels=1920x1080 cg_active=[1] cg_online=[1] ffmpeg=[error: AVFoundation 没有列出任何屏幕（ffmpeg 输出：Input/output error …）] before=[]）
+```
+
+可确认的部分：Runner 的 WindowServer 接受并创建了 `CGVirtualDisplay`（displayID=2），`applySettings` 生效（`CGDisplayPixelsWide/High` = 1920×1080），解除镜像步骤通过（容错分支）。
+
+Runner 环境限制导致无法在 CI 完成的部分：
+- 虚拟屏不在 `CGGetOnlineDisplayList`（`cg_online=[1]`）——runner 为非交互会话，WindowServer 未把虚拟屏挂入桌面。
+- `vd_smoke` 子进程再启动 `ffmpeg -f avfoundation -list_devices` 报 `Input/output error` 且只列出音频设备；**同一步里 shell 直接跑同一个 ffmpeg 能列出 `[0] Capture screen 0`**（TCC/会话归属差异）。探测参数已与 shell 成功调用对齐（去掉 `-nostdin` 与显式 loglevel），runner 上仍如此。
+
+因此以下项目仍为 **NOT-RUN**，必须在真机确认：
+| 项 | 状态 |
+| --- | --- |
+| 圆角/红绿灯/阴影、标题栏拖拽与双击缩放 | NOT-RUN（真机待确认） |
+| AirPlay 接收启动（5353 `SO_REUSEPORT` 是否生效）、mDNS 发现、镜像预览 | NOT-RUN |
+| 设置 → 扩展屏：启用后虚拟屏挂入桌面、被「投屏」页列为 AirCast Studio 扩展屏、ffmpeg 能枚举并采集它、切换分辨率重建、停用/退出后消失 | NOT-RUN |
+| 若真机 ffmpeg AVFoundation 不枚举虚拟屏：回退方案是按 `CGDirectDisplayID` 用 ScreenCaptureKit/CGDisplayStream 采集（未实现） | 风险项 |
+
+### 构建环境注意（补充）
+
+- 托管 arm64 池容量呈阵发：同一标签可能在数分钟内秒分配，也可能排队 15 分钟被取消（`runner_id=0`，annotation “The job was not acquired by Runner of type hosted”）。`macos-15` 与 `macos-26` 都各有秒分配和被饿死的时候；工作流支持 `gh workflow run macos.yml -f runner=macos-15-intel` 等换成 x64 池（产物名带 `x64`）。
+- Tauri 链接带 `-nodefaultlibs`：`-ldispatch` 在该 SDK 不存在，`dispatch_get_main_queue` 是宏（`&_dispatch_main_q`），必须运行时 dlsym 数据符号。
+- CI 冒烟步骤 `continue-on-error: true`：`grep VD_SMOKE_OK` 失败不会让 job 变红，结果看 job 日志第 14 步与 artifact 里的 `vd_smoke.log`。
