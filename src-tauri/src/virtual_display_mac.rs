@@ -82,6 +82,24 @@ extern "C" {
     ) -> i32;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayBounds(display: u32) -> CGRect;
+    fn CGDisplayCopyAllDisplayModes(display: u32, options: *const c_void) -> *const c_void;
+    fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
+    fn CGDisplayModeGetHeight(mode: *const c_void) -> usize;
+    fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
+    fn CGDisplayModeGetPixelHeight(mode: *const c_void) -> usize;
+    fn CGConfigureDisplayWithDisplayMode(
+        config: *mut c_void,
+        display: u32,
+        mode: *const c_void,
+        options: *const c_void,
+    ) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+    fn CFRelease(cf: *const c_void);
 }
 
 #[repr(C)]
@@ -262,16 +280,64 @@ unsafe fn release(object: *mut AnyObject) {
 /// active display list.
 ///
 /// Returns a short note with the CGError codes for diagnostics.
-unsafe fn configure_extended(display_id: u32) -> Result<String, String> {
+unsafe fn configure_extended(display_id: u32, width: u32, height: u32) -> Result<String, String> {
     let main = CGMainDisplayID();
     let main_width = if main != 0 {
         CGDisplayBounds(main).size.width as i32
     } else {
         0
     };
+    // Pick our mode out of the list the display exposes and select it in the
+    // same configuration transaction. A freshly applied virtual display can
+    // sit without a selected mode on a real Mac (the CI runner attached on the
+    // origin alone); until a mode is chosen WindowServer keeps it out of the
+    // online/active display lists.
+    let modes = CGDisplayCopyAllDisplayModes(display_id, ptr::null());
+    let mut chosen: *const c_void = ptr::null();
+    let mut mode_list = String::from("none");
+    if !modes.is_null() {
+        let count = CFArrayGetCount(modes);
+        let mut names = Vec::new();
+        let mut exact: *const c_void = ptr::null();
+        let mut pixels: *const c_void = ptr::null();
+        let mut logical: *const c_void = ptr::null();
+        for index in 0..count {
+            let mode = CFArrayGetValueAtIndex(modes, index);
+            if mode.is_null() {
+                continue;
+            }
+            let (mw, mh) = (
+                CGDisplayModeGetWidth(mode) as u32,
+                CGDisplayModeGetHeight(mode) as u32,
+            );
+            let (pw, ph) = (
+                CGDisplayModeGetPixelWidth(mode) as u32,
+                CGDisplayModeGetPixelHeight(mode) as u32,
+            );
+            names.push(format!("{mw}x{mh}/{pw}x{ph}"));
+            if mw == width && mh == height && pw == width && ph == height {
+                exact = mode;
+            } else if exact.is_null() && pw == width && ph == height && pixels.is_null() {
+                pixels = mode;
+            } else if exact.is_null() && pixels.is_null() && mw == width && mh == height && logical.is_null() {
+                logical = mode;
+            }
+        }
+        chosen = if !exact.is_null() {
+            exact
+        } else if !pixels.is_null() {
+            pixels
+        } else {
+            logical
+        };
+        mode_list = format!("[{}]", names.join(","));
+    }
     let mut config: *mut c_void = ptr::null_mut();
     let begin = CGBeginDisplayConfiguration(&mut config);
     if begin != 0 {
+        if !modes.is_null() {
+            CFRelease(modes);
+        }
         let master = CGDisplayMirrorsDisplay(display_id);
         if master == 0 {
             return Ok(format!("begin={begin} (not mirrored)"));
@@ -281,14 +347,22 @@ unsafe fn configure_extended(display_id: u32) -> Result<String, String> {
         ));
     }
     let mirror = CGConfigureDisplayMirrorOfDisplay(config, display_id, 0);
+    let mode_select = if chosen.is_null() {
+        -1
+    } else {
+        CGConfigureDisplayWithDisplayMode(config, display_id, chosen, ptr::null())
+    };
     let origin = CGConfigureDisplayOrigin(config, display_id, main_width, 0);
     // kCGConfigureForSession: lasts for the login session, the lifetime of the
     // virtual display itself.
     let complete = CGCompleteDisplayConfiguration(config, 1);
+    if !modes.is_null() {
+        CFRelease(modes);
+    }
     std::thread::sleep(Duration::from_millis(1000));
     let master = CGDisplayMirrorsDisplay(display_id);
     let note = format!(
-        "begin={begin} mirror={mirror} origin={origin} complete={complete} mirrors={master} main={main} main_width={main_width}"
+        "begin={begin} mirror={mirror} mode={mode_select} origin={origin} complete={complete} mirrors={master} main={main} main_width={main_width} modes={mode_list}"
     );
     if complete != 0 {
         return Err(format!("CGCompleteDisplayConfiguration 返回 {complete}（{note}）"));
@@ -415,7 +489,7 @@ fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
     // WindowServer publishes the new display asynchronously; the display
     // configuration transaction is only accepted once it has settled.
     std::thread::sleep(Duration::from_millis(1500));
-    let config_note = match unsafe { configure_extended(created.display_id) } {
+    let config_note = match unsafe { configure_extended(created.display_id, width, height) } {
         Ok(note) => note,
         Err(error) => {
             unsafe { release(created.display) };
