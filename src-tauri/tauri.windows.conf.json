@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "external/ffmpeg.exe": "ffmpeg.exe"
+    }
+  }
+}

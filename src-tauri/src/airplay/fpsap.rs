@@ -68,7 +68,11 @@ fn run(command: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
 /// environment variable exists so a packaged build can point somewhere else
 /// without a rebuild.
 fn helper_path() -> Result<PathBuf> {
-    const NAME: &str = "fairplay-helper.exe";
+    const NAME: &str = if cfg!(windows) {
+        "fairplay-helper.exe"
+    } else {
+        "fairplay-helper"
+    };
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(explicit) = std::env::var("AEROSEND_FPSAP_HELPER") {
         candidates.push(PathBuf::from(explicit));
@@ -78,6 +82,11 @@ fn helper_path() -> Result<PathBuf> {
             candidates.push(dir.join("fpsap").join(NAME));
             candidates.push(dir.join(NAME));
             candidates.push(dir.join("resources").join("fpsap").join(NAME));
+            // macOS bundle: Contents/MacOS/<exe> next to Contents/Resources/…
+            if let Some(contents) = dir.parent() {
+                candidates.push(contents.join("Resources").join("fpsap").join(NAME));
+                candidates.push(contents.join("Resources").join(NAME));
+            }
         }
     }
     if let Some(manifest) = option_env!("CARGO_MANIFEST_DIR") {

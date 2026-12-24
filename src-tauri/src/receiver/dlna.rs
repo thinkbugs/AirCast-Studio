@@ -204,6 +204,13 @@ impl Dmr {
         Self::start_with(config, transport)
     }
 
+    /// No Media Foundation outside Windows: the renderer refuses instead of
+    /// advertising a device that can never play anything.
+    #[cfg(not(windows))]
+    pub fn start(_config: DmrConfig) -> CastResult<Self> {
+        Err(CastError::Unsupported(crate::receiver::player::NO_PLAYER))
+    }
+
     /// Start the renderer around any player. The DLNA layer touches only the
     /// [`Transport`] trait, which is what makes the control plane testable.
     pub fn start_with(config: DmrConfig, transport: Arc<dyn Transport>) -> CastResult<Self> {

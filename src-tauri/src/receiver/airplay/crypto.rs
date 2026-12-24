@@ -1,16 +1,16 @@
-//! The AirPlay 1 cryptography: the fixed RAOP RSA identity, AES-128-CBC and the
-//! little bit of base64 the RTSP/SDP layer needs.
+//! The AirPlay 1 cryptography: the fixed RAOP RSA identity, AES-128-CBC, the
+//! AES-128-CTR keystream and the little bit of base64 the RTSP/SDP layer needs.
 //!
-//! All primitives go through Windows CNG (`bcrypt.dll`) rather than a bundled
-//! implementation. The offline registry has no AES or RSA crate, and rolling
-//! either by hand would be a liability in code that handles a stream.
+//! The primitives come from RustCrypto (`rsa`, `aes`, `sha1`) rather than the
+//! platform's crypto library, so the same code serves Windows and macOS and the
+//! test vectors below pin it to OpenSSL on every build.
 
-use std::ffi::c_void;
-use std::ptr;
-
-use windows::core::{PCWSTR, w};
-use windows::Win32::Foundation::NTSTATUS;
-use windows::Win32::Security::Cryptography::*;
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+use aes::Aes128;
+use rand::rngs::OsRng;
+use rsa::pkcs1::DecodeRsaPrivateKey;
+use rsa::{Oaep, Pkcs1v15Encrypt, Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
+use sha1::Sha1;
 
 use crate::receiver::error::{CastError, CastResult};
 
@@ -39,162 +39,68 @@ cJyRM9SJ7OKlGt0FMSdJD5KG0XPIpAVNwgpXXH5MDJg09KHeh0kXo+QA6viFBi21y340NonnEfdf\
 LAuE4Pu13aKiJnfft7hIjbK+5kyb3TysZvoyDnb3HOKvInK7vXbKuU4ISgxB2bB3HcYzQMGsz1qJ\
 2gG0N5hvJpzwwhbhXqFKA4zaaSrw622wDniAK5MlIE0tIAKKP4yxNGjoD2QYjhBGuhvkWKY=";
 
-fn nt(status: NTSTATUS) -> CastResult<()> {
-    if status.0 >= 0 {
-        Ok(())
-    } else {
-        Err(CastError::Hresult(status.0))
-    }
+fn rsa_failed() -> CastError {
+    CastError::Malformed("rsa operation failed")
 }
 
 /// The RAOP identity: one RSA key, used both to unwrap session AES keys and to
 /// answer `Apple-Challenge`.
 pub struct RsaIdentity {
-    algorithm: BCRYPT_ALG_HANDLE,
-    key: BCRYPT_KEY_HANDLE,
+    key: RsaPrivateKey,
 }
 
 impl RsaIdentity {
     pub fn raop() -> CastResult<Self> {
         let der = base64_decode(RAOP_KEY_DER).ok_or(CastError::Malformed("raop key"))?;
-        let blob = rsa_private_blob(&der)?;
-        let mut algorithm = BCRYPT_ALG_HANDLE::default();
-        unsafe {
-            nt(BCryptOpenAlgorithmProvider(
-                &mut algorithm,
-                BCRYPT_RSA_ALGORITHM,
-                None,
-                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-            ))?;
-        }
-        let mut key = BCRYPT_KEY_HANDLE::default();
-        let status = unsafe {
-            BCryptImportKeyPair(
-                algorithm,
-                None,
-                BCRYPT_RSAFULLPRIVATE_BLOB,
-                &mut key,
-                &blob,
-                0,
-            )
-        };
-        if let Err(e) = nt(status) {
-            unsafe {
-                let _ = BCryptCloseAlgorithmProvider(algorithm, 0);
-            }
-            return Err(e);
-        }
-        Ok(Self { algorithm, key })
+        let key =
+            RsaPrivateKey::from_pkcs1_der(&der).map_err(|_| CastError::Malformed("raop key"))?;
+        Ok(Self { key })
+    }
+
+    fn public(&self) -> RsaPublicKey {
+        RsaPublicKey::from(&self.key)
     }
 
     /// Unwraps `a=rsaaeskey` into the 16-byte AES key. RAOP uses OAEP with
     /// SHA-1, which is what every sender emits, including current iTunes.
     pub fn unwrap_aes_key(&self, wrapped: &[u8]) -> CastResult<Vec<u8>> {
-        let padding = BCRYPT_OAEP_PADDING_INFO {
-            pszAlgId: w!("SHA1"),
-            pbLabel: ptr::null_mut(),
-            cbLabel: 0,
-        };
-        let mut out = vec![0u8; 256];
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptDecrypt(
-                self.key,
-                Some(wrapped),
-                Some(&padding as *const _ as *const c_void),
-                None,
-                Some(&mut out),
-                &mut written,
-                BCRYPT_PAD_OAEP,
-            ))?;
-        }
-        out.truncate(written as usize);
-        Ok(out)
+        self.key
+            .decrypt(Oaep::new::<Sha1>(), wrapped)
+            .map_err(|_| rsa_failed())
     }
 
-    /// Encrypts with the public half of the identity. `BCryptEncrypt` applies the
-    /// public exponent even on a handle imported with the private key, which is
-    /// what lets one identity both play a receiver and simulate a sender.
+    /// Encrypts with the public half of the identity, so one identity can both
+    /// play a receiver and simulate a sender.
     pub fn wrap_aes_key(&self, key: &[u8]) -> CastResult<Vec<u8>> {
-        let padding = BCRYPT_OAEP_PADDING_INFO {
-            pszAlgId: w!("SHA1"),
-            pbLabel: ptr::null_mut(),
-            cbLabel: 0,
-        };
-        let mut out = vec![0u8; 256];
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptEncrypt(
-                self.key,
-                Some(key),
-                Some(&padding as *const _ as *const c_void),
-                None,
-                Some(&mut out),
-                &mut written,
-                BCRYPT_PAD_OAEP,
-            ))?;
-        }
-        out.truncate(written as usize);
-        Ok(out)
+        self.public()
+            .encrypt(&mut OsRng, Oaep::new::<Sha1>(), key)
+            .map_err(|_| rsa_failed())
     }
 
     /// The same wrap under PKCS#1 v1.5, the padding the AirPlay 1 *mirror* line
     /// uses where RAOP audio uses OAEP.
-    ///
-    /// The two are not interchangeable and a receiver does not say which it
-    /// attempted: a key wrapped in the wrong padding unwraps to an error the
-    /// sender never sees, because the wrapper travels inside a `SETUP` the
-    /// receiver answers `200` whatever the blob contains. So the padding is a
-    /// rung of its own rather than a detail of one, and `pszAlgId = NULL` is what
-    /// keeps CNG from prefixing a DigestInfo that v1.5 type-2 padding has no
-    /// room for.
     pub fn wrap_aes_key_pkcs1(&self, key: &[u8]) -> CastResult<Vec<u8>> {
-        let padding = BCRYPT_PKCS1_PADDING_INFO {
-            pszAlgId: PCWSTR::null(),
-        };
-        let mut out = vec![0u8; 256];
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptEncrypt(
-                self.key,
-                Some(key),
-                Some(&padding as *const _ as *const c_void),
-                None,
-                Some(&mut out),
-                &mut written,
-                BCRYPT_PAD_PKCS1,
-            ))?;
-        }
-        out.truncate(written as usize);
-        Ok(out)
+        self.public()
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, key)
+            .map_err(|_| rsa_failed())
     }
 
     /// Unwraps a PKCS#1 v1.5 blob, which is what a sender of the mirror line
     /// hands a receiver of the same line.
     pub fn unwrap_aes_key_pkcs1(&self, wrapped: &[u8]) -> CastResult<Vec<u8>> {
-        let padding = BCRYPT_PKCS1_PADDING_INFO {
-            pszAlgId: PCWSTR::null(),
-        };
-        let mut out = vec![0u8; 256];
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptDecrypt(
-                self.key,
-                Some(wrapped),
-                Some(&padding as *const _ as *const c_void),
-                None,
-                Some(&mut out),
-                &mut written,
-                BCRYPT_PAD_PKCS1,
-            ))?;
-        }
-        out.truncate(written as usize);
-        Ok(out)
+        self.key
+            .decrypt(Pkcs1v15Encrypt, wrapped)
+            .map_err(|_| rsa_failed())
     }
 
     /// The `Apple-Response` value: PKCS#1 v1.5 private-key operation over the
     /// challenge, address and MAC, with no digest.
-    pub fn answer_challenge(&self, challenge: &[u8], address: [u8; 4], mac: [u8; 6]) -> CastResult<String> {
+    pub fn answer_challenge(
+        &self,
+        challenge: &[u8],
+        address: [u8; 4],
+        mac: [u8; 6],
+    ) -> CastResult<String> {
         let mut buf = Vec::with_capacity(48);
         buf.extend_from_slice(challenge);
         buf.extend_from_slice(&address);
@@ -202,43 +108,19 @@ impl RsaIdentity {
         if buf.len() < 32 {
             buf.resize(32, 0);
         }
-        // `pszAlgId = NULL` tells CNG the bytes are already the message, not a
-        // digest, so no DigestInfo is prepended. `BCryptEncrypt` would apply the
-        // public exponent even on a private key handle, which is not what RAOP
-        // wants here.
-        let padding = BCRYPT_PKCS1_PADDING_INFO {
-            pszAlgId: PCWSTR::null(),
-        };
-        let mut out = vec![0u8; 256];
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptSignHash(
-                self.key,
-                Some(&padding as *const _ as *const c_void),
-                &buf,
-                Some(&mut out),
-                &mut written,
-                BCRYPT_PAD_PKCS1,
-            ))?;
-        }
-        out.truncate(written as usize);
+        // `new_unprefixed` signs the bytes themselves: no DigestInfo is
+        // prepended, which is what RAOP asks of the private operation here.
+        let out = self
+            .key
+            .sign_with_rng(&mut OsRng, Pkcs1v15Sign::new_unprefixed(), &buf)
+            .map_err(|_| rsa_failed())?;
         Ok(base64_encode(&out).trim_end_matches('=').to_string())
-    }
-}
-
-impl Drop for RsaIdentity {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = BCryptDestroyKey(self.key);
-            let _ = BCryptCloseAlgorithmProvider(self.algorithm, 0);
-        }
     }
 }
 
 /// AES-128-CBC with the stream's fixed IV, exactly as RAOP applies it.
 pub struct AesStream {
-    algorithm: BCRYPT_ALG_HANDLE,
-    key: BCRYPT_KEY_HANDLE,
+    cipher: Aes128,
     iv: [u8; 16],
 }
 
@@ -247,79 +129,35 @@ impl AesStream {
         if key.len() != 16 || iv.len() != 16 {
             return Err(CastError::Malformed("aes key or iv is not 16 bytes"));
         }
-        let mut algorithm = BCRYPT_ALG_HANDLE::default();
-        unsafe {
-            nt(BCryptOpenAlgorithmProvider(
-                &mut algorithm,
-                BCRYPT_AES_ALGORITHM,
-                None,
-                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-            ))?;
-        }
-        let mut mode_bytes: Vec<u8> = "ChainingModeCBC"
-            .encode_utf16()
-            .flat_map(|unit| unit.to_ne_bytes())
-            .collect();
-        mode_bytes.extend_from_slice(&0u16.to_ne_bytes());
-        if let Err(e) = unsafe {
-            nt(BCryptSetProperty(
-                algorithm.into(),
-                BCRYPT_CHAINING_MODE,
-                &mode_bytes,
-                0,
-            ))
-        } {
-            unsafe {
-                let _ = BCryptCloseAlgorithmProvider(algorithm, 0);
-            }
-            return Err(e);
-        }
-        let mut key_handle = BCRYPT_KEY_HANDLE::default();
-        if let Err(e) = unsafe {
-            nt(BCryptGenerateSymmetricKey(
-                algorithm,
-                &mut key_handle,
-                None,
-                key,
-                0,
-            ))
-        } {
-            unsafe {
-                let _ = BCryptCloseAlgorithmProvider(algorithm, 0);
-            }
-            return Err(e);
-        }
+        let cipher =
+            Aes128::new_from_slice(key).map_err(|_| CastError::Malformed("aes key or iv is not 16 bytes"))?;
         let mut iv_bytes = [0u8; 16];
         iv_bytes.copy_from_slice(iv);
         Ok(Self {
-            algorithm,
-            key: key_handle,
+            cipher,
             iv: iv_bytes,
         })
     }
 
-    /// Decrypts `data`, which must be a multiple of 16 bytes. CNG mutates the IV,
-    /// so each call starts from the sender's fixed one.
+    /// Decrypts `data`, which must be a multiple of 16 bytes. Each call starts
+    /// from the sender's fixed IV.
     pub fn decrypt(&self, data: &[u8]) -> CastResult<Vec<u8>> {
         if data.is_empty() || data.len() % 16 != 0 {
             return Err(CastError::Malformed("aes payload is not a block multiple"));
         }
-        let mut iv = self.iv;
-        let mut out = vec![0u8; data.len()];
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptDecrypt(
-                self.key,
-                Some(data),
-                None,
-                Some(&mut iv),
-                Some(&mut out),
-                &mut written,
-                BCRYPT_FLAGS(0),
-            ))?;
-        }
-        if written as usize != data.len() {
-            return Err(CastError::Malformed("aes decrypted length changed"));
+        let mut out = data.to_vec();
+        let mut prev = self.iv;
+        for slot in out.chunks_exact_mut(16) {
+            let mut block = aes::Block::clone_from_slice(slot);
+            let cipher_block = block;
+            self.cipher.decrypt_block(&mut block);
+            for (byte, (plain, chain)) in slot
+                .iter_mut()
+                .zip(block.iter().zip(prev.iter()))
+            {
+                *byte = plain ^ chain;
+            }
+            prev.copy_from_slice(&cipher_block);
         }
         Ok(out)
     }
@@ -330,40 +168,20 @@ impl AesStream {
         if data.is_empty() || data.len() % 16 != 0 {
             return Err(CastError::Malformed("aes payload is not a block multiple"));
         }
-        let mut iv = self.iv;
-        let mut out = vec![0u8; data.len()];
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptEncrypt(
-                self.key,
-                Some(data),
-                None,
-                Some(&mut iv),
-                Some(&mut out),
-                &mut written,
-                BCRYPT_FLAGS(0),
-            ))?;
-        }
-        if written as usize != data.len() {
-            return Err(CastError::Malformed("aes encrypted length changed"));
+        let mut out = data.to_vec();
+        let mut prev = self.iv;
+        for slot in out.chunks_exact_mut(16) {
+            for (byte, chain) in slot.iter_mut().zip(prev.iter()) {
+                *byte ^= chain;
+            }
+            let mut block = aes::Block::clone_from_slice(slot);
+            self.cipher.encrypt_block(&mut block);
+            prev.copy_from_slice(&block);
+            slot.copy_from_slice(&block);
         }
         Ok(out)
     }
 }
-
-impl Drop for AesStream {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = BCryptDestroyKey(self.key);
-            let _ = BCryptCloseAlgorithmProvider(self.algorithm, 0);
-        }
-    }
-}
-
-// CNG key handles have no thread affinity; the audio thread decrypts while the
-// RTSP thread owns the identity, and the handle is only ever used by one thread
-// at a time.
-unsafe impl Send for AesStream {}
 
 /// AES-128-CTR as AirPlay uses it: one long keystream that starts at the IV and
 /// survives across messages.
@@ -374,21 +192,15 @@ unsafe impl Send for AesStream {}
 /// the counter each time and break both, so this keeps the counter and the
 /// partially-consumed keystream block between calls.
 ///
-/// CNG does the AES block; the counter is incremented here, big-endian, the way
+/// The AES block is ECB; the counter is incremented here, big-endian, the way
 /// every CTR specification defines it.
-/// How many counter blocks one `BCryptEncrypt` call covers. The mirror stream
-/// pushes 200 KB frames through here on the socket thread, and every extra call
-/// is fixed overhead paid while frames sit unread in the TCP buffer.
 const KEYSTREAM_BLOCKS: usize = 2048;
 const KEYSTREAM_BYTES: usize = KEYSTREAM_BLOCKS * 16;
 
 pub struct AesCtr {
-    algorithm: BCRYPT_ALG_HANDLE,
-    key: BCRYPT_KEY_HANDLE,
+    cipher: Aes128,
     /// The next counter that has not been written into `keystream`.
     counter: [u8; 16],
-    /// Counter values waiting to be encrypted; CNG refuses in-place output.
-    staging: Box<[u8; KEYSTREAM_BYTES]>,
     keystream: Box<[u8; KEYSTREAM_BYTES]>,
     /// Next unused byte in `keystream`; `KEYSTREAM_BYTES` means exhausted.
     offset: usize,
@@ -399,87 +211,34 @@ impl AesCtr {
         if key.len() != 16 || iv.len() != 16 {
             return Err(CastError::Malformed("aes key or iv is not 16 bytes"));
         }
-        let mut algorithm = BCRYPT_ALG_HANDLE::default();
-        unsafe {
-            nt(BCryptOpenAlgorithmProvider(
-                &mut algorithm,
-                BCRYPT_AES_ALGORITHM,
-                None,
-                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-            ))?;
-        }
-        // ECB is the primitive; CTR is built on top of it by XORing counters.
-        let mut mode_bytes: Vec<u8> = "ChainingModeECB"
-            .encode_utf16()
-            .flat_map(|unit| unit.to_ne_bytes())
-            .collect();
-        mode_bytes.extend_from_slice(&0u16.to_ne_bytes());
-        if let Err(e) = unsafe {
-            nt(BCryptSetProperty(
-                algorithm.into(),
-                BCRYPT_CHAINING_MODE,
-                &mode_bytes,
-                0,
-            ))
-        } {
-            unsafe {
-                let _ = BCryptCloseAlgorithmProvider(algorithm, 0);
-            }
-            return Err(e);
-        }
-        let mut key_handle = BCRYPT_KEY_HANDLE::default();
-        if let Err(e) = unsafe {
-            nt(BCryptGenerateSymmetricKey(
-                algorithm,
-                &mut key_handle,
-                None,
-                key,
-                0,
-            ))
-        } {
-            unsafe {
-                let _ = BCryptCloseAlgorithmProvider(algorithm, 0);
-            }
-            return Err(e);
-        }
+        let cipher =
+            Aes128::new_from_slice(key).map_err(|_| CastError::Malformed("aes key or iv is not 16 bytes"))?;
         let mut counter = [0u8; 16];
         counter.copy_from_slice(iv);
         Ok(Self {
-            algorithm,
-            key: key_handle,
+            cipher,
             counter,
-            staging: Box::new([0u8; KEYSTREAM_BYTES]),
             keystream: Box::new([0u8; KEYSTREAM_BYTES]),
             offset: KEYSTREAM_BYTES,
         })
     }
 
     fn refill(&mut self) -> CastResult<()> {
-        // Lay the next `KEYSTREAM_BLOCKS` counters out back to back, then let CNG
-        // run them all as one ECB buffer. The counter is big-endian, so a u128
+        // Lay the next `KEYSTREAM_BLOCKS` counters out back to back and encrypt
+        // each one as a single ECB block. The counter is big-endian, so a u128
         // add is the same increment the block loop used to do by hand.
         let value = u128::from_be_bytes(self.counter);
-        for (slot, index) in self
-            .staging
+        for (block, index) in self
+            .keystream
             .chunks_exact_mut(16)
             .zip(0..KEYSTREAM_BLOCKS as u128)
         {
-            slot.copy_from_slice(&value.wrapping_add(index).to_be_bytes());
+            block.copy_from_slice(&value.wrapping_add(index).to_be_bytes());
         }
-        let mut written = 0u32;
-        unsafe {
-            nt(BCryptEncrypt(
-                self.key,
-                Some(&self.staging[..]),
-                None,
-                None,
-                Some(&mut self.keystream[..]),
-                &mut written,
-                BCRYPT_FLAGS(0),
-            ))?;
-        }
-        if written as usize != KEYSTREAM_BYTES {
-            return Err(CastError::Malformed("aes-ctr keystream length changed"));
+        for slot in self.keystream.chunks_exact_mut(16) {
+            let mut block = aes::Block::clone_from_slice(slot);
+            self.cipher.encrypt_block(&mut block);
+            slot.copy_from_slice(&block);
         }
         self.counter = value.wrapping_add(KEYSTREAM_BLOCKS as u128).to_be_bytes();
         self.offset = 0;
@@ -515,108 +274,6 @@ impl AesCtr {
     }
 }
 
-impl Drop for AesCtr {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = BCryptDestroyKey(self.key);
-            let _ = BCryptCloseAlgorithmProvider(self.algorithm, 0);
-        }
-    }
-}
-
-unsafe impl Send for AesCtr {}
-
-/// Builds `BCRYPT_RSAFULLPRIVATE_BLOB` from a PKCS#1 `RSAPrivateKey` DER.
-/// CNG rejects the shorter `RSA2` form with `STATUS_INVALID_PARAMETER`, so the
-/// primes, CRT exponents and coefficient all have to come along.
-fn rsa_private_blob(der: &[u8]) -> CastResult<Vec<u8>> {
-    let mut at = 0usize;
-    let sequence = der_element(der, &mut at, 0x30)?;
-    let mut inner = 0usize;
-    let _version = der_element(sequence, &mut inner, 0x02)?;
-    let modulus = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-    let exponent = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-    let private = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-    let prime1 = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-    let prime2 = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-    let exponent1 = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-    let exponent2 = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-    let coefficient = strip_leading_zeros(der_element(sequence, &mut inner, 0x02)?);
-
-    if modulus.len() < 64
-        || exponent.is_empty()
-        || private.is_empty()
-        || prime1.is_empty()
-        || prime2.is_empty()
-        || exponent1.is_empty()
-        || exponent2.is_empty()
-        || coefficient.is_empty()
-    {
-        return Err(CastError::Malformed("raop key is not rsa"));
-    }
-
-    let total = 24
-        + exponent.len()
-        + modulus.len()
-        + prime1.len()
-        + prime2.len()
-        + exponent1.len()
-        + exponent2.len()
-        + coefficient.len()
-        + private.len();
-    let mut blob = Vec::with_capacity(total);
-    blob.extend_from_slice(&0x3341_5352u32.to_le_bytes()); // BCRYPT_RSAFULLPRIVATE_MAGIC "RSA3"
-    blob.extend_from_slice(&((modulus.len() * 8) as u32).to_le_bytes());
-    blob.extend_from_slice(&(exponent.len() as u32).to_le_bytes());
-    blob.extend_from_slice(&(modulus.len() as u32).to_le_bytes());
-    blob.extend_from_slice(&(prime1.len() as u32).to_le_bytes());
-    blob.extend_from_slice(&(prime2.len() as u32).to_le_bytes());
-    blob.extend_from_slice(exponent);
-    blob.extend_from_slice(modulus);
-    blob.extend_from_slice(prime1);
-    blob.extend_from_slice(prime2);
-    blob.extend_from_slice(exponent1);
-    blob.extend_from_slice(exponent2);
-    blob.extend_from_slice(coefficient);
-    blob.extend_from_slice(private);
-    Ok(blob)
-}
-
-fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
-    let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
-    &bytes[first..]
-}
-
-fn der_element<'a>(input: &'a [u8], at: &mut usize, tag: u8) -> CastResult<&'a [u8]> {
-    let actual = *input.get(*at).ok_or(CastError::Malformed("der is truncated"))?;
-    if actual != tag {
-        return Err(CastError::Malformed("der tag mismatch"));
-    }
-    *at += 1;
-    let first = *input.get(*at).ok_or(CastError::Malformed("der is truncated"))?;
-    *at += 1;
-    let len = if first & 0x80 == 0 {
-        first as usize
-    } else {
-        let count = (first & 0x7f) as usize;
-        if count == 0 || count > 3 {
-            return Err(CastError::Malformed("der length"));
-        }
-        let mut len = 0usize;
-        for _ in 0..count {
-            let byte = *input.get(*at).ok_or(CastError::Malformed("der is truncated"))?;
-            *at += 1;
-            len = (len << 8) | byte as usize;
-        }
-        len
-    };
-    let end = at.checked_add(len).ok_or(CastError::Malformed("der length"))?;
-    let slice = input
-        .get(*at..end)
-        .ok_or(CastError::Malformed("der past end"))?;
-    *at = end;
-    Ok(slice)
-}
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

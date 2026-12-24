@@ -21,6 +21,40 @@ anyhow = "1"
 # The update check reads GitHub Releases. tauri already carries ureq 3 in this
 # graph, so this adds a feature, not a dependency.
 ureq = { version = "3", features = ["json"] }
+mdns-sd = "0.11"
+# The receiver joins its multicast group on every wire, which needs the raw
+# setsockopt calls std does not expose.
+socket2 = { version = "0.6", features = ["all"] }
+# Enumerating this machine's NICs so a LAN probe can be sent out of each of
+# them instead of whichever one the routing table happens to pick.
+if-addrs = "0.13"
+bytes = "1"
+# The LAN transfer page: one axum listener serves the SnapDrop web app, the
+# signalling socket the page relays files over, and a plain multipart upload.
+axum = { version = "0.7", features = ["ws", "multipart"] }
+tower-http = { version = "0.5", features = ["fs", "cors"] }
+futures-util = "0.3"
+qrcode = "0.14"
+uuid = { version = "1", features = ["v4"] }
+ffmpeg-sidecar = "2"
+rfd = "0.15"
+base64 = "0.22"
+rand = "0.8"
+chrono = "0.4"
+# Every AirPlay key derivation — pair-verify, the FairPlay stream keys — hashes
+# SHA-512 over a label and a secret, so this is on the mirroring hot path.
+sha2 = "0.10"
+# The receiver's AirPlay 1 crypto (RAOP RSA unwrap, AES-CBC/CTR) runs on these
+# instead of a platform CNG/CryptoKit library so one implementation serves Windows
+# and macOS and is pinned by the test vectors in receiver/airplay/crypto.rs.
+aes = "0.8"
+rsa = "0.9"
+sha1 = "0.10"
+# Pairing with a receiver that asks for a code is SRP-6a over a 3072-bit group,
+# which is modular exponentiation on numbers bigger than any machine word.
+num-bigint = "0.4"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
@@ -47,32 +81,6 @@ windows = { version = "0.58", features = [
     "Win32_Media",
     "Foundation",
 ] }
-mdns-sd = "0.11"
-# The receiver joins its multicast group on every wire, which needs the raw
-# setsockopt calls std does not expose.
-socket2 = { version = "0.6", features = ["all"] }
-# Enumerating this machine's NICs so a LAN probe can be sent out of each of
-# them instead of whichever one the routing table happens to pick.
-if-addrs = "0.13"
-bytes = "1"
-# The LAN transfer page: one axum listener serves the SnapDrop web app, the
-# signalling socket the page relays files over, and a plain multipart upload.
-axum = { version = "0.7", features = ["ws", "multipart"] }
-tower-http = { version = "0.5", features = ["fs", "cors"] }
-futures-util = "0.3"
-qrcode = "0.14"
-uuid = { version = "1", features = ["v4"] }
-ffmpeg-sidecar = "2"
-rfd = "0.15"
-base64 = "0.22"
-rand = "0.8"
-chrono = "0.4"
-# Every AirPlay key derivation — pair-verify, the FairPlay stream keys — hashes
-# SHA-512 over a label and a secret, so this is on the mirroring hot path.
-sha2 = "0.10"
-# Pairing with a receiver that asks for a code is SRP-6a over a 3072-bit group,
-# which is modular exponentiation on numbers bigger than any machine word.
-num-bigint = "0.4"
 
 [features]
 default = ["custom-protocol"]

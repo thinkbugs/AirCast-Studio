@@ -175,6 +175,7 @@ pub fn download(installer: &Installer, mut on_progress: impl FnMut(Progress)) ->
 ///
 /// `cmd` waits about two seconds before launching it, which is how long this
 /// process needs to exit and release the executable the installer replaces.
+#[cfg(windows)]
 pub fn install(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -185,6 +186,12 @@ pub fn install(path: &std::path::Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("无法启动安装程序：{e}"))?;
     Ok(())
+}
+
+/// macOS updates are a manual DMG download from the release page.
+#[cfg(not(windows))]
+pub fn install(_path: &std::path::Path) -> Result<(), String> {
+    Err("macOS 版请从发布页下载 DMG，把 AirCast Studio 拖进「应用程序」完成更新。".to_string())
 }
 
 fn sanitize_file_name(name: &str) -> String {

@@ -493,6 +493,10 @@ export default function Settings() {
 
             {!vdd ? (
               <p className="field-hint">正在检测扩展屏驱动…</p>
+            ) : vdd.deviceStatus === "unsupported" ? (
+              <p className="field-hint">
+                扩展屏（虚拟显示器驱动）仅支持 Windows。macOS 版直接投系统里已连接的显示器，不需要这一项。
+              </p>
             ) : !vdd.installed ? (
               vddConfirm ? (
                 <div className="callout">
@@ -798,6 +802,7 @@ function vddState(vdd: VirtualDisplayStatus): {
   label: string;
   tone: "ok" | "warn" | "off";
 } {
+  if (vdd.deviceStatus === "unsupported") return { label: "不支持", tone: "off" };
   if (!vdd.installed) return { label: "未安装", tone: "off" };
   if (vdd.needsRestart) return { label: "需要重启", tone: "warn" };
   if (!vdd.enabled) return { label: "已停用", tone: "warn" };

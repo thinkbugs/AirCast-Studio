@@ -1,0 +1,106 @@
+name: macOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/macos.yml"
+      - "src/**"
+      - "src-tauri/**"
+      - "stage.html"
+      - "annotate.html"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - "tsconfig.node.json"
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # macos-14 runners were seen getting cancelled right after creation; 15 runs arm64.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assert Apple Silicon runner
+        run: |
+          uname -m
+          test "$(uname -m)" = "arm64"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: macos-arm64
+
+      - name: Fetch static ffmpeg for the sidecar slot
+        run: |
+          mkdir -p src-tauri/external
+          curl -fsSL -o /tmp/ffmpeg.gz \
+            https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz
+          gunzip -c /tmp/ffmpeg.gz > src-tauri/external/ffmpeg-aarch64-apple-darwin
+          chmod +x src-tauri/external/ffmpeg-aarch64-apple-darwin
+          file src-tauri/external/ffmpeg-aarch64-apple-darwin
+          src-tauri/external/ffmpeg-aarch64-apple-darwin -hide_banner -encoders \
+            | grep -E "h264_videotoolbox|libx264"
+
+      - name: Build FairPlay helper for macOS
+        run: |
+          git clone --depth 1 https://github.com/DiznyP/AirSpan /tmp/airspan
+          cd /tmp/airspan/tools/fpsap-helper
+          go build -o "$GITHUB_WORKSPACE/src-tauri/resources/fpsap/fairplay-helper" .
+          chmod +x "$GITHUB_WORKSPACE/src-tauri/resources/fpsap/fairplay-helper"
+          file "$GITHUB_WORKSPACE/src-tauri/resources/fpsap/fairplay-helper"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build app and DMG
+        run: npx tauri build --target aarch64-apple-darwin
+
+      - name: Verify bundle contents
+        run: |
+          APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/AirCast Studio.app"
+          test -d "$APP"
+          ls -la "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          test -x "$APP/Contents/MacOS/ffmpeg"
+          test -x "$APP/Contents/Resources/fpsap/fairplay-helper"
+          test -d "$APP/Contents/Resources/assets/snapdrop"
+          test -f "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP/Contents/Info.plist"
+          codesign -dv --verbose=2 "$APP" 2>&1 | head -20
+          DMG="$(ls src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
+          test -n "$DMG"
+          hdiutil imageinfo "$DMG" | head -10
+          shasum -a 256 "$DMG" | tee dmg.sha256
+
+      - name: Package .app as zip (ditto keeps permissions and symlinks)
+        run: |
+          APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/AirCast Studio.app"
+          VERSION="$(node -p "require('./package.json').version")"
+          ditto -c -k --keepParent "$APP" "AirCast-Studio-${VERSION}-macos-arm64.zip"
+          shasum -a 256 "AirCast-Studio-${VERSION}-macos-arm64.zip" | tee -a dmg.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AirCast-Studio-macos-arm64
+          if-no-files-found: error
+          path: |
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            AirCast-Studio-*-macos-arm64.zip
+            dmg.sha256

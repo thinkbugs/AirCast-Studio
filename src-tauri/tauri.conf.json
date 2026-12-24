@@ -33,7 +33,6 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "external/ffmpeg.exe": "ffmpeg.exe",
       "assets/snapdrop": "assets/snapdrop",
       "resources/fpsap": "fpsap"
     },

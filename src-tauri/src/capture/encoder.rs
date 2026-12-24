@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use ffmpeg_sidecar::{child::FfmpegChild, command::FfmpegCommand};
 use std::io::Write;
-use std::os::windows::process::CommandExt;
 use std::process::{ChildStdin, ChildStdout};
 use std::sync::LazyLock;
 use tracing::info;
@@ -10,7 +9,18 @@ use tracing::info;
 /// console window: starting a cast used to flash one window per probe before the
 /// picture even began. `FfmpegCommand` sets this for itself; these are the
 /// encoders we ask about directly.
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn quiet_command(path: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
 
 /// Which H.264 encoders the bundled ffmpeg actually provides.
 #[derive(Debug, Clone)]
@@ -19,6 +29,8 @@ pub struct EncoderProbe {
     pub x264: bool,
     pub nvenc: bool,
     pub qsv: bool,
+    /// The macOS hardware encoder; false everywhere else.
+    pub videotoolbox: bool,
 }
 
 /// Asking ffmpeg costs a process spawn, so the answer is kept for the process.
@@ -31,14 +43,13 @@ static PROBE: LazyLock<Option<EncoderProbe>> = LazyLock::new(|| probe_encoders()
 /// listing alone hands the user an encoder that kills every session.
 fn codec_opens(path: &std::path::Path, codec: &str) -> bool {
     use std::process::Stdio;
-    let child = std::process::Command::new(path)
+    let child = quiet_command(path)
         .args(["-hide_banner", "-loglevel", "error"])
         .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-s", "64x64", "-i", "-"])
         .args(["-c:v", codec, "-frames:v", "1", "-f", "null", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     let Ok(mut child) = child else { return false };
     // One blank frame is enough to reach the encoder and see it refuse.
@@ -58,9 +69,8 @@ fn codec_opens(path: &std::path::Path, codec: &str) -> bool {
 
 pub fn probe_encoders() -> Result<EncoderProbe, String> {
     let path = ffmpeg_sidecar::paths::ffmpeg_path();
-    let out = std::process::Command::new(&path)
+    let out = quiet_command(&path)
         .args(["-hide_banner", "-encoders"])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Could not run {} ({e})", path.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -74,10 +84,11 @@ pub fn probe_encoders() -> Result<EncoderProbe, String> {
         x264: provides("libx264"),
         nvenc: provides("h264_nvenc"),
         qsv: provides("h264_qsv"),
+        videotoolbox: provides("h264_videotoolbox"),
     };
     info!(
-        "ffmpeg {}: x264={} nvenc={} qsv={}",
-        probe.ffmpeg, probe.x264, probe.nvenc, probe.qsv
+        "ffmpeg {}: x264={} nvenc={} qsv={} videotoolbox={}",
+        probe.ffmpeg, probe.x264, probe.nvenc, probe.qsv, probe.videotoolbox
     );
     Ok(probe)
 }
@@ -121,6 +132,8 @@ impl EncoderType {
             EncoderType::Auto => match PROBE.as_ref() {
                 Some(p) if p.nvenc => "h264_nvenc",
                 Some(p) if p.qsv => "h264_qsv",
+                #[cfg(not(windows))]
+                Some(p) if p.videotoolbox => "h264_videotoolbox",
                 _ => "libx264",
             },
         }
@@ -187,6 +200,7 @@ impl VideoEncoder {
             "libx264" => &["-preset", "ultrafast", "-tune", "zerolatency"],
             "h264_nvenc" => &["-preset", "p1", "-tune", "ll"],
             "h264_qsv" => &["-preset", "veryfast", "-async_depth", "1"],
+            "h264_videotoolbox" => &["-realtime", "1", "-allow_sw", "1"],
             _ => &["-preset", "ultrafast"],
         };
         let scaled: &[&str] = if self.input_width == self.width && self.input_height == self.height {

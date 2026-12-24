@@ -11,6 +11,10 @@ pub mod browser;
 pub(crate) mod discovery;
 pub mod dlna;
 pub mod error;
+#[cfg(windows)]
+pub mod player;
+#[cfg(not(windows))]
+#[path = "player_mac.rs"]
 pub mod player;
 pub mod runtime;
 pub mod stage;

@@ -139,25 +139,14 @@
 //! No Apple hardware was available, so real-sender interop is unverified; what is
 //! verified is every byte this module decides.
 
-#[cfg(windows)]
 pub mod crypto;
-#[cfg(windows)]
 pub mod fairplay;
-#[cfg(windows)]
 pub(crate) mod fairplay_tables;
-#[cfg(windows)]
 pub(crate) mod fp_replies;
-#[cfg(windows)]
 pub mod mdns;
-#[cfg(windows)]
 pub mod mirror;
-#[cfg(windows)]
 pub mod nacl;
-#[cfg(windows)]
 pub mod pairing;
-#[cfg(windows)]
 pub mod plist;
-#[cfg(windows)]
 pub mod rtsp;
-#[cfg(windows)]
 pub mod session;

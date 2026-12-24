@@ -1,11 +1,7 @@
 node_modules/
 dist/
 target/
-target-*/
 .vite/
-.verify/
-.wv*/
-.dump.*
 *.exe
 *.log
 .DS_Store
@@ -13,3 +9,7 @@ Thumbs.db
 
 # The FairPlay SAP helper is a vendored LGPL binary; see resources/fpsap/NOTICE.txt
 !src-tauri/resources/fpsap/fairplay-helper.exe
+
+# macOS build inputs prepared by CI (downloaded/built per platform)
+src-tauri/external/ffmpeg-*
+src-tauri/resources/fpsap/fairplay-helper

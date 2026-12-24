@@ -458,6 +458,14 @@ impl Receivers {
         bounds: Option<(i32, i32, i32, i32)>,
     ) -> Result<DlnaStatus, String> {
         let mut slot = self.lock_dlna()?;
+        #[cfg(not(windows))]
+        {
+            let _ = (name, bounds, &mut slot);
+            return Err(
+                "DLNA 接收播放暂不支持 macOS（内置播放器只有 Windows Media Foundation 版本）；DLNA 投送、AirPlay 接收和文件传送不受影响。"
+                    .to_string(),
+            );
+        }
         if let Some(runtime) = slot.as_ref() {
             if let Some(rect) = bounds {
                 let _ = runtime.dmr.video_bounds(rect);

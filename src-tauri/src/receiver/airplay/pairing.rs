@@ -28,10 +28,9 @@
 //! insist on HomeKit-style pairing are refused, deliberately, rather than being
 //! half-supported.
 
+use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha512};
-use windows::Win32::Security::Cryptography::{
-    BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-};
 
 use crate::receiver::airplay::crypto::AesCtr;
 use crate::receiver::airplay::nacl;
@@ -59,12 +58,7 @@ impl Identity {
     /// receiver simply pairs again.
     pub fn random() -> CastResult<Self> {
         let mut seed = [0u8; 32];
-        let status = unsafe {
-            BCryptGenRandom(None, &mut seed, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
-        };
-        if status.0 < 0 {
-            return Err(CastError::Hresult(status.0));
-        }
+        OsRng.fill_bytes(&mut seed);
         Ok(Self::from_seed(seed))
     }
 
@@ -164,11 +158,7 @@ impl Pairing {
         ed_theirs.copy_from_slice(&payload[32..64]);
 
         let mut secret = [0u8; 32];
-        let status =
-            unsafe { BCryptGenRandom(None, &mut secret, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
-        if status.0 < 0 {
-            return Err(CastError::Hresult(status.0));
-        }
+        OsRng.fill_bytes(&mut secret);
         let ecdh_ours = nacl::x25519(&secret, &BASE_POINT);
         let shared = nacl::x25519(&secret, &ecdh_theirs);
         let (key, iv) = verify_keys(&shared);

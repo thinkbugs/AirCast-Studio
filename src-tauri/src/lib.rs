@@ -9,6 +9,10 @@ pub mod firewall;
 pub mod stream;
 pub mod update;
 pub mod upnp;
+#[cfg(windows)]
+pub mod virtual_display;
+#[cfg(not(windows))]
+#[path = "virtual_display_mac.rs"]
 pub mod virtual_display;
 
 use commands::{
