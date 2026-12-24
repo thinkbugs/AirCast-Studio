@@ -122,3 +122,26 @@ CI（run `51551058714`，`macos-26` arm64，commit `3c00d21`）：
 - 另：`macos-15-intel` x64 构建（run `51548600551`）也成功，产物 `AirCast-Studio-macos-x64` 留在该 run 的 artifact，不上 release。
 
 真机待确认：① 显示器/采集源列表正常显示、无 AVFoundation 报错；② 投屏能出画面（首次会要求屏幕录制与摄像头权限）；③ 设置 → 扩展屏启用后，屏幕出现在系统显示器列表与「投屏」页，选它可投、可切分辨率、停用/退出消失。
+
+## 第四轮（2026-12-24 深夜）：虚拟屏真正挂载成功
+
+真机反馈：创建成功但未进入活动显示器列表（`displayID=6 pixels=1920x1080 cg_active=[1] cg_online=[1]`）。
+对照 open-source 可用实现（trycua `DisplayHelper.swift`、opendisplay、DeskPad）找到三处缺失，全部补齐：
+1. **描述符 `sizeInMillimeters` 与 sRGB 色域**：零物理尺寸会让 WindowServer 拒绝挂载；按 110 dpi 计算毫米尺寸并设 whitePoint / RGB primaries。
+2. **applySettings 后等待 ~1.5s** 让 WindowServer 发布显示器。
+3. **一次成功的显示配置事务**：`CGBeginDisplayConfiguration` → `CGConfigureDisplayMirrorOfDisplay(id, 0)` + `CGConfigureDisplayOrigin(id, 主屏宽, 0)` → `CGCompleteDisplayConfiguration(.forSession)` → 等 1s。之前把事务失败当“已非镜像”容错吞掉了，实际必须成功配置才会进活动列表；现在回读 CGError 码并在失败信息里输出。
+
+CI（run `51553434397`，`macos-26` arm64，commit `641ecb7`）——**冒烟通过**：
+
+```
+vd_smoke: enabled display=Some((1920, 1080)) source=Some("screen:1")
+vd_smoke: cg_active=[1, 2] cg_online=[1, 2]
+vd_smoke: source id=screen:0 label=主屏幕 1920x1080 virtual=false
+vd_smoke: source id=screen:1 label=AirCast Studio 扩展屏 1920x1080 virtual=true
+vd_smoke: disabled enabled=false after
+VD_SMOKE_OK
+```
+
+即：虚拟屏创建 → 挂入 `CGGetActiveDisplayList`（`[1, 2]`）→ 被枚举为 `screen:1 / AirCast Studio 扩展屏 / 1920×1080 / virtual=true` → 释放后移除（`enabled=false`）。产物：DMG `AirCast.Studio_1.1.1_aarch64.dmg` 30,361,925 B SHA-256 `0b4275366e2bc2ef08db0ab0e2742ce6d3b75fdeb481749e362871bf5c0a166a`；zip `AirCast-Studio-1.1.1-macos-arm64.zip` 30,246,422 B SHA-256 `349d4a13c7ebd1b25982905fdc341de5ad3edc8bf43d4d0e7f764bd592000ebf`（已更新 release `1.1.1`）。
+
+仍未在真机验证（NOT-RUN）：扩展屏上投屏画面采集（ffmpeg `Capture screen 1:none` 首帧）、切换分辨率重建、圆角外观、AirPlay 接收 `SO_REUSEPORT` 修复——待用户真机确认。
