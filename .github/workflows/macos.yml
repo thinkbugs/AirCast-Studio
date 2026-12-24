@@ -126,6 +126,10 @@ jobs:
           mkdir -p "src-tauri/target/${TARGET}/release/examples"
           cp "src-tauri/external/ffmpeg-${TARGET}" \
             "src-tauri/target/${TARGET}/release/examples/ffmpeg"
+          echo "--- ffmpeg AVFoundation device list ---"
+          "src-tauri/target/${TARGET}/release/examples/ffmpeg" -hide_banner \
+            -f avfoundation -list_devices true -i "" 2>&1 | head -40 || true
+          echo "--- vd_smoke ---"
           cargo run --release --manifest-path src-tauri/Cargo.toml \
             --target "$TARGET" --example vd_smoke 2>&1 | tee vd_smoke.log
           grep -q "VD_SMOKE_OK" vd_smoke.log

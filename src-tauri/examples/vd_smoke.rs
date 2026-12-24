@@ -51,7 +51,19 @@ fn main() {
                     Err(error) => println!("vd_smoke: disable failed: {error}"),
                 }
             }
-            Err(error) => println!("vd_smoke: enable FAILED: {error}"),
+            Err(error) => {
+                println!("vd_smoke: enable FAILED: {error}");
+                match aerosend::capture::monitors::screen_devices() {
+                    Ok(devices) => println!(
+                        "vd_smoke: ffmpeg screens: {:?}",
+                        devices
+                            .iter()
+                            .map(|device| (device.index, device.name.clone()))
+                            .collect::<Vec<_>>()
+                    ),
+                    Err(list_error) => println!("vd_smoke: ffmpeg list failed: {list_error:#}"),
+                }
+            }
         }
     }
 }

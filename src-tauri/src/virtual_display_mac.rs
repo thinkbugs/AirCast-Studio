@@ -72,6 +72,18 @@ extern "C" {
     /// The display this one mirrors, or 0 (`kCGNullDirectDisplay`) when it is
     /// not in a mirror set.
     fn CGDisplayMirrorsDisplay(display: u32) -> u32;
+    fn CGGetActiveDisplayList(max_displays: u32, active: *mut u32, count: *mut u32) -> i32;
+}
+
+/// The display IDs CoreGraphics considers active, for diagnostics and smoke output.
+pub fn cg_display_ids() -> Vec<u32> {
+    let mut ids = [0u32; 16];
+    let mut count = 0u32;
+    let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    if err != 0 {
+        return Vec::new();
+    }
+    ids[..(count as usize).min(ids.len())].to_vec()
 }
 
 extern "C" {
@@ -364,13 +376,13 @@ fn screen_indices() -> Vec<u32> {
 /// registers the display asynchronously, so the first listing can still be the
 /// old one.
 fn wait_for_new_screen(before: &[u32]) -> Option<u32> {
-    for _ in 0..12 {
+    for _ in 0..20 {
         if let Ok(devices) = crate::capture::monitors::screen_devices() {
             if let Some(device) = devices.into_iter().find(|device| !before.contains(&device.index)) {
                 return Some(device.index);
             }
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(400));
     }
     None
 }
@@ -419,9 +431,27 @@ fn build_source(screen_index: u32, display_id: u32, width: u32, height: u32) -> 
 fn create_active(width: u32, height: u32, refresh: u32, before: &[u32]) -> Result<Active> {
     let created = create_virtual_display(width, height, refresh)?;
     let Some(screen_index) = wait_for_new_screen(before) else {
+        let pixels = unsafe {
+            (
+                CGDisplayPixelsWide(created.display_id),
+                CGDisplayPixelsHigh(created.display_id),
+            )
+        };
+        let cg = cg_display_ids();
+        let ffmpeg_list = match crate::capture::monitors::screen_devices() {
+            Ok(devices) => devices
+                .iter()
+                .map(|device| format!("{}={}", device.index, device.name))
+                .collect::<Vec<_>>()
+                .join(","),
+            Err(error) => format!("error: {error:#}"),
+        };
         unsafe { release(created.display) };
         return Err(anyhow!(
-            "虚拟显示器已创建，但随包 ffmpeg 的屏幕列表里没有出现新屏（AVFoundation 未枚举到它）"
+            "虚拟显示器已创建，但随包 ffmpeg 的屏幕列表里没有出现新屏（displayID={} pixels={}x{} cg_active={cg:?} ffmpeg=[{ffmpeg_list}] before={before:?}）",
+            created.display_id,
+            pixels.0,
+            pixels.1
         ));
     };
     let source = build_source(screen_index, created.display_id, width, height);
