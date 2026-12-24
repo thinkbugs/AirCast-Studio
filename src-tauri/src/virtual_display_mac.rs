@@ -8,22 +8,23 @@
 //! The API is private (not in the SDK headers), so the classes are looked up by
 //! name at runtime and called through `objc2`. Its shape:
 //!
-//! 1. `CGVirtualDisplayDescriptor` names the screen and sets its pixel ceiling.
+//! 1. `CGVirtualDisplayDescriptor` names the screen, sets its pixel ceiling and
+//!    a physical size (a zero size leaves WindowServer refusing to attach it).
 //! 2. `[[CGVirtualDisplay alloc] initWithDescriptor:]` registers it with
-//!    WindowServer and yields a `displayID`. A fresh virtual display starts
-//!    mirroring another screen, so `CGConfigureDisplayMirrorOfDisplay(…,
-//!    kCGNullDirectDisplay)` is what turns it into an extended screen.
+//!    WindowServer and yields a `displayID`.
 //! 3. `CGVirtualDisplaySettings` + `CGVirtualDisplayMode` apply the mode: the
 //!    mode width/height are the *logical* size when `hiDPI = 1` (physical is 2×).
 //!    Casting wants the framebuffer to be exactly the size the user picked, so
 //!    the mode is applied at 1× (`hiDPI = 0`) with the full resolution.
+//! 4. After WindowServer publishes the display, one display configuration
+//!    transaction unmirrors it and places it to the right of the main screen
+//!    (`CGConfigureDisplayOrigin`) — without that transaction the display keeps
+//!    its `displayID` and pixel size but never joins the active display list.
 //!
-//! WindowServer does not tell ffmpeg which screen index it gave the new display,
-//! so the mapping is an observed diff: list the AVFoundation screens before
-//! creating the display, list again after, and the new `Capture screen N` is the
-//! virtual one. `monitors_mac` then presents it as the same kind of
-//! `CaptureSource { virtual_display: true }` the Windows driver produces, so the
-//! cast page and capture pipeline need no macOS-specific branch.
+//! `monitors_mac` enumerates CoreGraphics' active display list, whose order is
+//! exactly ffmpeg's `Capture screen N`, so the virtual screen's position in
+//! that list is its `screen:{N}` id — the same `CaptureSource
+//! { virtual_display: true }` shape the Windows driver produces.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -33,7 +34,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2_foundation::{NSMutableArray, NSString};
+use objc2_foundation::{NSMutableArray, NSPoint, NSSize, NSString};
 use serde::Serialize;
 use tracing::{info, warn};
 
@@ -73,6 +74,35 @@ extern "C" {
     fn CGDisplayMirrorsDisplay(display: u32) -> u32;
     fn CGGetActiveDisplayList(max_displays: u32, active: *mut u32, count: *mut u32) -> i32;
     fn CGGetOnlineDisplayList(max_displays: u32, online: *mut u32, count: *mut u32) -> i32;
+    fn CGConfigureDisplayOrigin(
+        config: *mut c_void,
+        display: u32,
+        x: i32,
+        y: i32,
+    ) -> i32;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
 }
 
 /// The display IDs CoreGraphics considers active, for diagnostics and smoke output.
@@ -224,42 +254,49 @@ unsafe fn release(object: *mut AnyObject) {
     }
 }
 
-/// Turn the freshly registered virtual display from a mirror into an extended
-/// screen. Without this WindowServer keeps mirroring the physical display.
+/// Put the freshly created virtual display beside the main one as an extended
+/// screen. WindowServer publishes a new CGVirtualDisplay asynchronously, so
+/// the caller waits a moment after applySettings before opening the display
+/// configuration transaction; without a successful transaction the display
+/// stays created (displayID assigned, pixels readable) but never joins the
+/// active display list.
 ///
-/// A display that is not in any mirror set is already what we want, so the
-/// mirror state is read back after the call: a headless session can refuse the
-/// configuration request while the display is in fact extended, and failing the
-/// whole enable over that would be wrong.
-unsafe fn unmute_mirror(display_id: u32) -> Result<(), String> {
+/// Returns a short note with the CGError codes for diagnostics.
+unsafe fn configure_extended(display_id: u32) -> Result<String, String> {
+    let main = CGMainDisplayID();
+    let main_width = if main != 0 {
+        CGDisplayBounds(main).size.width as i32
+    } else {
+        0
+    };
     let mut config: *mut c_void = ptr::null_mut();
     let begin = CGBeginDisplayConfiguration(&mut config);
     if begin != 0 {
         let master = CGDisplayMirrorsDisplay(display_id);
         if master == 0 {
-            warn!("CGBeginDisplayConfiguration returned {begin}, but display {display_id} is not in a mirror set");
-            return Ok(());
+            return Ok(format!("begin={begin} (not mirrored)"));
         }
         return Err(format!(
             "CGBeginDisplayConfiguration 返回 {begin}，显示器仍镜像 {master}"
         ));
     }
     let mirror = CGConfigureDisplayMirrorOfDisplay(config, display_id, 0);
-    // kCGConfigureForSession: the change lasts for the login session, which is
-    // the lifetime of the virtual display itself.
-    let done = CGCompleteDisplayConfiguration(config, 1);
+    let origin = CGConfigureDisplayOrigin(config, display_id, main_width, 0);
+    // kCGConfigureForSession: lasts for the login session, the lifetime of the
+    // virtual display itself.
+    let complete = CGCompleteDisplayConfiguration(config, 1);
+    std::thread::sleep(Duration::from_millis(1000));
     let master = CGDisplayMirrorsDisplay(display_id);
-    if master == 0 {
-        if mirror != 0 || done != 0 {
-            warn!(
-                "mirror configuration reported mirror={mirror} complete={done}, but display {display_id} is not in a mirror set"
-            );
-        }
-        return Ok(());
+    let note = format!(
+        "begin={begin} mirror={mirror} origin={origin} complete={complete} mirrors={master} main={main} main_width={main_width}"
+    );
+    if complete != 0 {
+        return Err(format!("CGCompleteDisplayConfiguration 返回 {complete}（{note}）"));
     }
-    Err(format!(
-        "解除镜像失败（mirror={mirror} complete={done}），显示器仍镜像 {master}"
-    ))
+    if master != 0 {
+        return Err(format!("显示器仍在镜像 {master}（{note}）"));
+    }
+    Ok(note)
 }
 
 struct Created {
@@ -302,6 +339,27 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
         let _: () = msg_send![descriptor, setProductID: PRODUCT_ID];
         let _: () = msg_send![descriptor, setSerialNumber: SERIAL_NUMBER];
         let _: () = msg_send![descriptor, setSerialNum: SERIAL_NUMBER];
+        // A zero physical size (the descriptor default) leaves WindowServer
+        // refusing to attach the screen: every working implementation sets a
+        // millimetre size and the sRGB primaries. 110 dpi keeps the size sane.
+        let _: () = msg_send![descriptor,
+            setSizeInMillimeters: NSSize {
+                width: f64::from(width) * 25.4 / 110.0,
+                height: f64::from(height) * 25.4 / 110.0,
+            }
+        ];
+        let _: () = msg_send![descriptor,
+            setWhitePoint: NSPoint { x: 0.3125, y: 0.3291 }
+        ];
+        let _: () = msg_send![descriptor,
+            setBluePrimary: NSPoint { x: 0.1494, y: 0.0557 }
+        ];
+        let _: () = msg_send![descriptor,
+            setGreenPrimary: NSPoint { x: 0.2559, y: 0.6983 }
+        ];
+        let _: () = msg_send![descriptor,
+            setRedPrimary: NSPoint { x: 0.6797, y: 0.3203 }
+        ];
 
         let display: *mut AnyObject = msg_send![display_cls, alloc];
         let display: *mut AnyObject = msg_send![display, initWithDescriptor: descriptor];
@@ -313,10 +371,6 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
         if display_id == 0 {
             release(display);
             return Err(anyhow!("虚拟显示器没有获得 displayID"));
-        }
-        if let Err(error) = unmute_mirror(display_id) {
-            release(display);
-            return Err(anyhow!("无法把虚拟显示器设为扩展模式：{error}"));
         }
 
         let settings: *mut AnyObject = msg_send![settings_cls, alloc];
@@ -358,6 +412,16 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
 
 fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
     let created = create_virtual_display(width, height, refresh)?;
+    // WindowServer publishes the new display asynchronously; the display
+    // configuration transaction is only accepted once it has settled.
+    std::thread::sleep(Duration::from_millis(1500));
+    let config_note = match unsafe { configure_extended(created.display_id) } {
+        Ok(note) => note,
+        Err(error) => {
+            unsafe { release(created.display) };
+            return Err(anyhow!("无法把虚拟显示器设为扩展屏：{error}"));
+        }
+    };
     let Some(index) = wait_for_active_index(created.display_id) else {
         let pixels = unsafe {
             (
@@ -369,7 +433,7 @@ fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
         let online = cg_online_ids();
         unsafe { release(created.display) };
         return Err(anyhow!(
-            "虚拟显示器已创建，但没有进入活动显示器列表（displayID={} pixels={}x{} cg_active={active:?} cg_online={online:?}）——当前图形会话下 WindowServer 没有挂载虚拟屏",
+            "虚拟显示器已创建，但没有进入活动显示器列表（displayID={} pixels={}x{} cg_active={active:?} cg_online={online:?} cfg[{config_note}]）",
             created.display_id,
             pixels.0,
             pixels.1
