@@ -73,26 +73,56 @@ extern "C" {
 
 extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut c_void;
+    fn dlerror() -> *const std::ffi::c_char;
 }
 
 /// `dispatch_get_main_queue` lives in libdispatch, which macOS loads into every
 /// process but whose stub is not on the link line Tauri builds with
 /// (`-nodefaultlibs`, and there is no `libdispatch.tbd` to name). Resolving it
-/// with `dlsym` at runtime keeps the link surface to libSystem.
-fn main_dispatch_queue() -> Option<*mut c_void> {
-    // RTLD_DEFAULT on dyld is (void *)-2.
+/// with `dlsym` at runtime keeps the link surface to libSystem. RTLD_DEFAULT
+/// alone came back empty on the macOS 26 runner, so the library is opened by
+/// path as a fallback.
+fn main_dispatch_queue() -> Result<*mut c_void, String> {
+    // RTLD_DEFAULT on dyld is (void *)-2; RTLD_NOW is 2.
     const RTLD_DEFAULT: *mut c_void = (-2isize) as *mut c_void;
+    const RTLD_NOW: i32 = 2;
     unsafe {
-        let symbol = dlsym(RTLD_DEFAULT, c"dispatch_get_main_queue".as_ptr());
+        let name = c"dispatch_get_main_queue";
+        let mut symbol = dlsym(RTLD_DEFAULT, name.as_ptr());
         if symbol.is_null() {
-            return None;
+            for path in [
+                c"/usr/lib/system/libdispatch.dylib",
+                c"/usr/lib/libSystem.B.dylib",
+            ] {
+                let handle = dlopen(path.as_ptr(), RTLD_NOW);
+                if handle.is_null() {
+                    continue;
+                }
+                let candidate = dlsym(handle, name.as_ptr());
+                if !candidate.is_null() {
+                    symbol = candidate;
+                    break;
+                }
+            }
+        }
+        if symbol.is_null() {
+            let error = dlerror();
+            let detail = if error.is_null() {
+                "dlsym/dlerror returned nothing".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(error)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            return Err(format!("无法解析 dispatch_get_main_queue：{detail}"));
         }
         let get: unsafe extern "C" fn() -> *mut c_void = std::mem::transmute(symbol);
         let queue = get();
         if queue.is_null() {
-            None
+            Err("dispatch_get_main_queue 返回空指针".to_string())
         } else {
-            Some(queue)
+            Ok(queue)
         }
     }
 }
@@ -223,10 +253,10 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
         }
         let name = NSString::from_str(DISPLAY_NAME);
         let queue_ptr = match main_dispatch_queue() {
-            Some(queue) => queue,
-            None => {
+            Ok(queue) => queue,
+            Err(error) => {
                 release(descriptor);
-                return Err(anyhow!("无法取得主线程队列（dispatch_get_main_queue）"));
+                return Err(anyhow!("{error}"));
             }
         };
         let queue: &AnyObject = &*(queue_ptr as *const AnyObject);
