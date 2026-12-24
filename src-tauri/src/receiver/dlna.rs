@@ -102,7 +102,12 @@ const MAX_AGE: u32 = 1800;
 const SERVER: &str = "Windows/10.0 UPnP/1.1 AirCast-Studio/1.0";
 const EVENT_TIMEOUT: u32 = 1800;
 
+#[cfg(windows)]
 const SINK_PROTOCOL_INFO: &str = "http-get:*:video/mp4:*,http-get:*:video/x-matroska:*,http-get:*:video/x-msvideo:*,http-get:*:video/mpeg:*,http-get:*:video/mp2t:*,http-get:*:audio/mpeg:*,http-get:*:audio/mp4:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/flac:*,http-get:*:audio/x-ms-wma:*,http-get:*:image/jpeg:*,http-get:*:image/png:*";
+// AVPlayer does not decode Matroska/AVI/WMA; advertising those would invite a
+// controller to send something the player can only fail on.
+#[cfg(target_os = "macos")]
+const SINK_PROTOCOL_INFO: &str = "http-get:*:video/mp4:*,http-get:*:video/quicktime:*,http-get:*:video/x-m4v:*,http-get:*:application/vnd.apple.mpegurl:*,http-get:*:audio/mpeg:*,http-get:*:audio/mp4:*,http-get:*:audio/aac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/flac:*,http-get:*:image/jpeg:*,http-get:*:image/png:*";
 
 struct Service {
     name: &'static str,
@@ -194,8 +199,9 @@ pub struct Dmr {
 }
 
 impl Dmr {
-    /// Start the renderer with the MediaEngine player.
-    #[cfg(windows)]
+    /// Start the renderer with the platform player: MediaEngine on Windows,
+    /// AVPlayer on macOS.
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn start(config: DmrConfig) -> CastResult<Self> {
         let transport = Arc::new(crate::receiver::player::MediaEngineTransport::start_with(
             config.show_video,
@@ -204,9 +210,9 @@ impl Dmr {
         Self::start_with(config, transport)
     }
 
-    /// No Media Foundation outside Windows: the renderer refuses instead of
+    /// No player implementation outside Windows/macOS: refuse instead of
     /// advertising a device that can never play anything.
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     pub fn start(_config: DmrConfig) -> CastResult<Self> {
         Err(CastError::Unsupported(crate::receiver::player::NO_PLAYER))
     }

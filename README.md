@@ -181,10 +181,10 @@ macOS（Apple Silicon，13.3 及以上）由 GitHub Actions 的 `macos-26` 任�
 - **发送端**：显示器列表与分辨率直接查询 CoreGraphics（`CGGetActiveDisplayList`，与 ffmpeg 的 `Capture screen N` 同源），采集输入使用字符串形式 `Capture screen N:none`（不依赖摄像头枚举）；屏幕采集需要「屏幕录制」权限（系统设置 → 隐私与安全性 → 屏幕录制，授权后重启 App），ffmpeg 首次运行还可能询问「摄像头」权限（仅用于 AVFoundation 枚举视频设备，不录制画面），两者都请允许。编码优先 `h264_videotoolbox`，其次 `libx264`；FairPlay helper 为同一份 Go 源码的 macOS 构建。
 - **扩展屏（macOS）**：设置 → 扩展屏 启用后，应用内通过私有 CoreGraphics `CGVirtualDisplay` 创建一块名为「AirCast Studio 扩展屏」的虚拟显示器（不需要安装驱动，退出应用即移除）；投屏时在「投屏」页选择它即可。分辨率可选 720p / 1080p / 1440p / 4K / 超宽，按 1× 输出（物理像素 = 所选分辨率）。该 API 属私有接口，未来系统升级可能失效；冒烟结果见 `docs/TEST-REPORT-macos-build.md`。
 - **AirPlay 接收**：mDNS 5353 与系统 mDNSResponder 通过 `SO_REUSEPORT` 共享；若系统自带 AirPlay 接收器占用 5000 端口，会自动改用随机 RTSP 端口并在 mDNS 广播实际端口。
+- **DLNA 接收播放**：使用系统 `AVPlayer` + `AVPlayerView`（`receiver/player_mac.rs`）播放控制器推送的 HTTP 媒体，支持播放/暂停/停止/精确拖动/音量/静音，播放窗口铺满所选显示器；协议信息不再广播 macOS 无法解码的 Matroska/AVI/WMA。已验证 MP4 视频真实解码出画与进度回报，见 `docs/TEST-REPORT-macos-build.md`。
 - **已知缺口**：
   - 系统音频回环（WASAPI loopback）在 macOS 上不可用：AirPlay 镜像只投画面，RAOP 音频投送会明确报错。
-  - DLNA 接收播放依赖 Windows Media Foundation，macOS 上暂不可用（进程内会给出明确提示）；DLNA 投送、AirPlay/浏览器接收、媒体投送、文件传送、设备发现可用。
-  - 接收端本地音频输出只接了 Windows waveOut：AirPlay 接收画面可看，声音暂不出（不拒绝对话，仅丢弃音频样本）；镜像音频同样只计数不出声。
+  - AirPlay/浏览器接收端本地音频输出只接了 Windows waveOut：接收画面可看，声音暂不出（不拒绝对话，仅丢弃音频样本）；DLNA 接收播放走 AVPlayer，有声音输出。
   - 更新检查可用，但安装需从发布页手动下载 DMG；首次使用会请求「本地网络」权限（Info.plist 已声明用途）。
 - **重建**：推送到 `main` 或手动运行 `macOS build` 工作流；产物在 Actions artifact `AirCast-Studio-macos-arm64`，并自动更新到对应版本的 GitHub Release（arm64 产物会覆盖同名 DMG/zip）。
 

@@ -17,7 +17,7 @@
 | 屏幕采集 `capture/screen_mac.rs` | 随包 ffmpeg 的 AVFoundation 屏幕输入（`Capture screen N`），读线程 latest-frame 槽，首帧探活；`monitors_mac.rs` 解析设备表与分辨率 | ✅ 编译；⚠️ 未在真机验证采集/权限 |
 | 编码 `capture/encoder.rs` | 探测并优先 `h264_videotoolbox`，否则 `libx264`；去掉 Windows-only `CommandExt` | ✅ macOS 包内 ffmpeg 已断言含 `h264_videotoolbox`/`libx264` |
 | 系统音频 `capture/audio_mac.rs` | 不可用，明确报错（不伪装成系统音频） | ✅ 编译；能力缺口 |
-| DLNA 接收播放 `receiver/player_mac.rs` | 保留 `Transport`/`PlaybackState`；`Dmr::start` 在非 Windows 明确拒绝，`runtime::start_dlna` 返回中文说明 | ✅ 编译；能力缺口 |
+| DLNA 接收播放 `receiver/player_mac.rs` | 保留 `Transport`/`PlaybackState`；macOS 改用系统 `AVPlayer` + `AVPlayerView`（`objc2` 绑定），支持播放/暂停/停止/精确 seek/音量/静音，窗口按所选显示器铺满；协议信息按平台裁剪 | ✅ 真机 MP4 解码出画 + 完整控制流程通过（见第 8 节） |
 | 虚拟扩展屏 `virtual_display_mac.rs` | `status()` 返回 `deviceStatus: "unsupported"`，写操作拒绝；前端隐藏安装入口 | ✅ 编译 + 前端 `tsc` |
 | FairPlay helper `airplay/fpsap.rs` | 助手文件名按平台（`.exe` / 无后缀），候选路径加 `Contents/Resources/fpsap`；CI 用 Go 源码（`DiznyP/AirSpan/tools/fpsap-helper`）构建 darwin 二进制 | ✅ CI 构建出 2.9 MB `fairplay-helper` 并入包 |
 | 更新器 `update.rs` | `install()` 非 Windows 返回“请手动下载 DMG”；安装包选择仍只挑 `.exe` | ✅ 编译 |
@@ -50,7 +50,6 @@
 ## 已知能力缺口（macOS 首发）
 
 - 系统音频回环（WASAPI loopback 的等价物）未实现：AirPlay 镜像只投画面，RAOP 音频投送会报错。
-- DLNA 接收播放依赖 Windows Media Foundation，macOS 暂不支持；DLNA 投送不受影响。
 - 接收端本地音频输出只接了 Windows waveOut：接收画面可看、音频样本被丢弃（不中断会话）。
 - 虚拟扩展屏驱动为 Windows 专属。
 - 更新需手动下载 DMG。
@@ -251,3 +250,20 @@ Windows 验证机屏幕为 1920×1080，macOS 主屏为 Retina 3456×2234。iMac
 - `commands/transfer.rs` 的 snapshot/status/stop/set_config/start 统一使用 app config 目录下的 `transfer.json` 路径；`open_dir` 按平台使用 `open`/`explorer`/`xdg-open`。
 - `Files.tsx` 点击「开启传送」前先保存当前 draft 配置（目录、设备名、端口），保证选中的目录立即生效。
 - 新增单测：`transfer::server::tests::load_config_from_reads_the_given_file_and_migrates_windows_storage`、`upload_writes_into_the_configured_storage_dir`（真实 multipart POST `/upload` 落盘到指定目录），`cargo test --release --lib transfer::server` 2/2 通过。
+
+
+### 8. macOS DLNA 接收播放（AVPlayer）补齐与真机验证
+
+原先 `receiver/player_mac.rs` 只是占位：`Dmr::start` 在非 Windows 被 `#[cfg]` 掉，`start_dlna` 直接返回「暂不支持 macOS」。本次补齐 macOS 播放实现：
+
+- `receiver/player_mac.rs`：用 `AVPlayer` + `AVPlayerView` 替换占位实现；主窗口在 main queue 创建（`dispatch_sync_f` 到 `_dispatch_main_q`），播放线程 40 ms 轮询并发布 `PlaybackState`；按 Tauri 显示器物理像素矩形匹配 `NSScreen.frame` 放置无边框置顶窗口（level 25，可跨 Space），`AVPlayerView` 保持 `AVLayerVideoGravityResizeAspect` 黑边等比显示；暂停状态 seek 使用 `seekToTime:toleranceBefore:toleranceAfter:` 零容差（实测 macOS 27 上带视频层时默认容差会把 seek 解析回 0）。
+- `receiver/dlna.rs`：Windows/macOS 都使用平台播放器；macOS 的 `Sink` 协议信息去掉 AVPlayer 不支持的 Matroska/AVI/WMA，加入 QuickTime/M4V/HLS/AAC 等。
+- `receiver/runtime.rs`：删除非 Windows 的拒绝分支，`dlna_start` 在 macOS 正常广播与启动。
+- `Cargo.toml`（macOS）：新增 `objc2-core-media`（`CMTime` 布局与 Encode）及 `objc2-av-foundation`（`AVPlayer` 类型化 `seekToTime` 调用）。
+
+真机验证（Apple Silicon M1 Max，macOS 27.3，本地生成的 6 s 640×360 H.264 + AAC MP4）：
+- 临时探测程序（已删除）通过真实 SOAP 驱动渲染器：`GetProtocolInfo` 返回 macOS 能力列表；`SetAVTransportURI → Play` 后 `phase=playing`，`duration=6.00`，1.2 s 内 `position 0.00 → 1.17`；`GetPositionInfo` 返回 `RelTime=0:00:01 / TrackDuration=0:00:06`。
+- `Pause → Seek 3s → Play`：暂停时位置保持 1.25 不动；seek 后位置精确到 3.00；恢复播放 0.8 s 后到 3.79–3.80；`SetVolume 30 → GetVolume 30`；`Stop` 后 `phase=stopped`。
+- 窗口与画面证据：`CGWindowListCopyWindowInfo` 显示播放窗口 `layer=25`、`onscreen=1`、bounds `1728×1117` 点（即主屏 `3456×2234` 物理像素）；播出中 `screencapture -l` 截取窗口为 testsrc2 彩条与移动方块，时码 `00:00:01.600 / 48`，16:9 画面带上下黑边，确认 AVPlayer 真实解码渲染而非仅状态推进。
+- 单测：`cargo test --release --lib receiver::player` 2/2 通过（启动空闲、非法 seek 拒绝）。
+- 注意：`cargo test` 下 `show_video=false` 走无窗口路径（不依赖 main run loop）；带窗口路径只在有 NSApplication run loop 的应用/真机环境启用。

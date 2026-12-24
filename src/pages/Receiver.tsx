@@ -199,7 +199,7 @@ export default function Receiver() {
   function showDlna() {
     return run("正在放置…", async () => {
       await invoke("dlna_monitor", { monitor });
-      setNotice("DLNA 画面已放到选中的显示器；双击画面可收起");
+      setNotice("DLNA 画面已放到选中的显示器");
     });
   }
 
@@ -278,7 +278,7 @@ export default function Receiver() {
                     <>
                       <strong>DLNA 的画面在它自己的窗口里</strong>
                       <span>
-                        系统媒体引擎直接渲染视频，不经过这里的解码面。用下面 DLNA 卡片里的「放到扩展屏」把它铺满选中的显示器，双击画面可收起。
+                        系统媒体引擎（macOS 为 AVPlayer）直接渲染视频，不经过这里的解码面。用下面 DLNA 卡片里的「放到扩展屏」把它铺满选中的显示器。
                       </span>
                     </>
                   ) : (
@@ -361,7 +361,7 @@ export default function Receiver() {
                 <Fact label="正在播" value={dlna.uri ? baseName(dlna.uri) : "—"} title={dlna.uri ?? undefined} />
                 <Fact label="播放状态" value={phaseText(dlna.phase)} />
                 <span className="source-idle">
-                  DLNA 的画面是系统媒体引擎自己的窗口：{monitors.length > 1 ? "已跟随上面选好的显示器全屏，双击画面可收起。" : "在这块屏幕上全屏，双击画面可收起。"}
+                  DLNA 的画面是系统媒体引擎自己的窗口：{monitors.length > 1 ? "已跟随上面选好的显示器全屏，可在 DLNA 卡片里重新放置。" : "在这块屏幕上全屏，可在 DLNA 卡片里重新放置。"}
                 </span>
               </div>
             )}
@@ -594,7 +594,22 @@ function formatDuration(seconds: number): string {
 }
 
 function phaseText(phase: string): string {
-  return phase === "playing" ? "播放中" : phase === "paused" ? "已暂停" : "空闲";
+  switch (phase) {
+    case "playing":
+      return "播放中";
+    case "paused":
+      return "已暂停";
+    case "loading":
+      return "缓冲中";
+    case "stopped":
+      return "已停止";
+    case "ended":
+      return "已播完";
+    case "error":
+      return "播放出错";
+    default:
+      return "空闲";
+  }
 }
 
 /** A URI or `host:port` peer is long; show the interesting tail. */
