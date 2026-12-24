@@ -69,6 +69,9 @@ extern "C" {
     fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayPixelsWide(display: u32) -> usize;
     fn CGDisplayPixelsHigh(display: u32) -> usize;
+    /// The display this one mirrors, or 0 (`kCGNullDirectDisplay`) when it is
+    /// not in a mirror set.
+    fn CGDisplayMirrorsDisplay(display: u32) -> u32;
 }
 
 extern "C" {
@@ -221,16 +224,40 @@ unsafe fn release(object: *mut AnyObject) {
 
 /// Turn the freshly registered virtual display from a mirror into an extended
 /// screen. Without this WindowServer keeps mirroring the physical display.
-unsafe fn unmute_mirror(display_id: u32) -> bool {
+///
+/// A display that is not in any mirror set is already what we want, so the
+/// mirror state is read back after the call: a headless session can refuse the
+/// configuration request while the display is in fact extended, and failing the
+/// whole enable over that would be wrong.
+unsafe fn unmute_mirror(display_id: u32) -> Result<(), String> {
     let mut config: *mut c_void = ptr::null_mut();
-    if CGBeginDisplayConfiguration(&mut config) != 0 {
-        return false;
+    let begin = CGBeginDisplayConfiguration(&mut config);
+    if begin != 0 {
+        let master = CGDisplayMirrorsDisplay(display_id);
+        if master == 0 {
+            warn!("CGBeginDisplayConfiguration returned {begin}, but display {display_id} is not in a mirror set");
+            return Ok(());
+        }
+        return Err(format!(
+            "CGBeginDisplayConfiguration 返回 {begin}，显示器仍镜像 {master}"
+        ));
     }
     let mirror = CGConfigureDisplayMirrorOfDisplay(config, display_id, 0);
     // kCGConfigureForSession: the change lasts for the login session, which is
     // the lifetime of the virtual display itself.
     let done = CGCompleteDisplayConfiguration(config, 1);
-    mirror == 0 && done == 0
+    let master = CGDisplayMirrorsDisplay(display_id);
+    if master == 0 {
+        if mirror != 0 || done != 0 {
+            warn!(
+                "mirror configuration reported mirror={mirror} complete={done}, but display {display_id} is not in a mirror set"
+            );
+        }
+        return Ok(());
+    }
+    Err(format!(
+        "解除镜像失败（mirror={mirror} complete={done}），显示器仍镜像 {master}"
+    ))
 }
 
 struct Created {
@@ -285,9 +312,9 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
             release(display);
             return Err(anyhow!("虚拟显示器没有获得 displayID"));
         }
-        if !unmute_mirror(display_id) {
+        if let Err(error) = unmute_mirror(display_id) {
             release(display);
-            return Err(anyhow!("无法把虚拟显示器设为扩展模式"));
+            return Err(anyhow!("无法把虚拟显示器设为扩展模式：{error}"));
         }
 
         let settings: *mut AnyObject = msg_send![settings_cls, alloc];
