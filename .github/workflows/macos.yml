@@ -23,8 +23,9 @@ concurrency:
 
 jobs:
   build:
-    # macos-14 runners were seen getting cancelled right after creation; 15 runs arm64.
-    runs-on: macos-15
+    # The current arm64 image. macos-15 was starved in 2026-12 (queued 15 min,
+    # cancelled with "not acquired by Runner of type hosted").
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

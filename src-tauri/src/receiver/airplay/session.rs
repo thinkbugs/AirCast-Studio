@@ -2110,7 +2110,10 @@ impl Session {
         }
         #[cfg(not(windows))]
         {
-            Err(CastError::Unsupported("no audio output"))
+            // No CoreAudio output wired up yet: negotiate and count the stream,
+            // drop the samples. Refusing RECORD here would take the mirroring
+            // picture down with the audio, which is the wrong trade.
+            Ok(Box::new(NullSink))
         }
     }
 

@@ -1,6 +1,6 @@
 # AirCast Studio
 
-Windows 上的专业级 AirPlay / DLNA **发送端**。独立项目，与 `D:\codeX\meeting`（HORIZON 会议白板启动器，接收端）不共享代码，只共享协议。
+Windows 上的专业级 AirPlay / DLNA **发送端**（另有 [macOS 版](#macos-版)，能力与缺口见该节）。独立项目，与 `D:\codeX\meeting`（HORIZON 会议白板启动器，接收端）不共享代码，只共享协议。
 
 > 产品名由 AeroSend 更名为 **AirCast Studio**。协议标识（SDP 会话名、`Server: AeroSend/1.0`、防火墙规则名）与包名 `aerosend` 保持不变，避免同一台机器上出现两套身份或重复的防火墙规则。
 
@@ -172,3 +172,26 @@ AirPlay 互操作需要 HORIZON 接收端在镜像页在线（RAOP 音频 + AirP
 - **批注端到端已实测**（2026-11-03）：投扩展屏时批注窗口落在被投的那块屏（`GetWindowRect` = 扩展屏桌面矩形），墨迹在接收端解码画面的同一归一化坐标出现，见 [扩展屏投屏测试报告 §3.7](docs/TEST-REPORT-extended-screen-cast.md)。批注工具条本身也是屏幕内容，会随画面一起投出去。
 - 网络要求：镜像走组播发现，公司网络屏蔽 mDNS/SSDP 时使用手填地址入口。
 - 界面文案为中文；协议与采集的深层错误链（RTSP 状态码、DXGI/ffmpeg 报错等）保留英文原文，便于和日志、上游文档对照。
+
+## macOS 版
+
+macOS（Apple Silicon，13.3 及以上）由 GitHub Actions 的 `macos-15` 任务构建，产出 `.app` 与 `.dmg`（ad-hoc 签名、未公证）。
+
+- **首次打开**：右键「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/AirCast Studio.app"`。
+- **发送端**：屏幕采集走随包 ffmpeg 的 AVFoundation 屏幕输入（首次投屏会请求「屏幕录制」权限，需在 系统设置 → 隐私与安全性 → 屏幕录制 中勾选并重启 App）；编码优先 `h264_videotoolbox`，其次 `libx264`；FairPlay helper 为同一份 Go 源码的 macOS 构建。
+- **已知缺口（macOS 首发未打通）**：
+  - 系统音频回环（WASAPI loopback）在 macOS 上不可用：AirPlay 镜像只投画面，RAOP 音频投送会明确报错。
+  - DLNA 接收播放依赖 Windows Media Foundation，macOS 上暂不可用（进程内会给出明确提示）；DLNA 投送、AirPlay/浏览器接收、媒体投送、文件传送、设备发现可用。
+  - 接收端本地音频输出只接了 Windows waveOut：AirPlay 接收画面可看，声音暂不出（不拒绝对话，仅丢弃音频样本）；镜像音频同样只计数不出声。
+  - 虚拟扩展屏驱动是 Windows 专属；macOS 直接投系统已连接的显示器。
+  - 更新检查可用，但安装需从发布页手动下载 DMG；首次使用会请求「本地网络」权限（Info.plist 已声明用途）。
+- **重建**：推送到 `main` 或手动运行 `macOS build` 工作流；产物在 Actions artifact `AirCast-Studio-macos-arm64`。
+
+## 许可
+
+GPL-3.0，见 [LICENSE](LICENSE)。
+
+随包分发的第三方组件保留其原有许可：
+
+- `src-tauri/assets/snapdrop`：Snapdrop 前端页面，GPL-3.0，© Robin Linus。
+- `src-tauri/resources/fpsap`：FairPlay SAP helper，LGPL-3.0，来源与许可文本见 [src-tauri/resources/fpsap/NOTICE.txt](src-tauri/resources/fpsap/NOTICE.txt)。
