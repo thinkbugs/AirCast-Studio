@@ -145,3 +145,17 @@ VD_SMOKE_OK
 即：虚拟屏创建 → 挂入 `CGGetActiveDisplayList`（`[1, 2]`）→ 被枚举为 `screen:1 / AirCast Studio 扩展屏 / 1920×1080 / virtual=true` → 释放后移除（`enabled=false`）。产物：DMG `AirCast.Studio_1.1.1_aarch64.dmg` 30,361,925 B SHA-256 `0b4275366e2bc2ef08db0ab0e2742ce6d3b75fdeb481749e362871bf5c0a166a`；zip `AirCast-Studio-1.1.1-macos-arm64.zip` 30,246,422 B SHA-256 `349d4a13c7ebd1b25982905fdc341de5ad3edc8bf43d4d0e7f764bd592000ebf`（已更新 release `1.1.1`）。
 
 仍未在真机验证（NOT-RUN）：扩展屏上投屏画面采集（ffmpeg `Capture screen 1:none` 首帧）、切换分辨率重建、圆角外观、AirPlay 接收 `SO_REUSEPORT` 修复——待用户真机确认。
+
+## 第五轮（2026-12-24 深夜）：真机事务全 0 成功但仍不挂载 → 显式选中显示模式
+
+真机反馈（build `641ecb7`）：`displayID=8 pixels=1920x1080 cg_active=[1] cg_online=[1] cfg[begin=0 mirror=0 origin=0 complete=0 mirrors=0 main=1 main_width=1728]`。事务全部成功，但显示器仍未加入在线列表。
+对照 opendisplay：虚拟屏 `applySettings` 后还要在配置事务里**显式选中它的 CGDisplayMode**（`CGConfigureDisplayWithDisplayMode`），否则新屏可能停在未选模式状态、WindowServer 不把它挂进桌面（CI runner 上只设 origin 恰好能挂，真机 Retina MacBook 不行）。
+
+改动（commit `8bc48f8`）：
+- `configure_extended`：从 `CGDisplayCopyAllDisplayModes` 里挑选逻辑尺寸与像素尺寸都匹配的分辨率模式（精确匹配 → 按像素匹配 → 按逻辑匹配回退），在同一事务里执行 `CGConfigureDisplayMirrorOfDisplay(id, 0)` + `CGConfigureDisplayWithDisplayMode(id, mode)` + `CGConfigureDisplayOrigin(id, 主屏宽, 0)` + `CGCompleteDisplayConfiguration(.forSession)`；失败信息附各 CGError 与模式列表。
+- 描述符 `name` 改为 ASCII `AirCast Studio Display`（UI 标签仍是「AirCast Studio 扩展屏」）。
+
+CI（run `51557284735`，`macos-26` arm64）冒烟仍通过：`enabled display=Some((1920,1080)) source=Some("screen:1")`、`cg_active=[1,2] cg_online=[1,2]`、`screen:1 AirCast Studio 扩展屏 virtual=true`、`disabled enabled=false after`、`VD_SMOKE_OK`。
+产物已更新 release `1.1.1`：DMG 30,365,576 B SHA-256 `3e1966a1753eddcf3a53f6ee36706cffa19b751cc35c2b068faba5c10d6004a5`；zip 30,249,965 B SHA-256 `3c848c85ff29ac052700c307bb3b893e7878714dd20c4a0291055d40c8f9c03d`。
+
+真机待确认：启用扩展屏是否挂载成功、选它投屏出画面、切换分辨率、停用消失。
