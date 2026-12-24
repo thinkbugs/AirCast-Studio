@@ -50,13 +50,20 @@ impl ScreenCapture {
 
     pub fn for_source(selector: Option<&str>) -> Result<Self> {
         let device = monitors::resolve_device(selector)?;
-        let (width, height) = monitors::probe_size(device.index)
-            .with_context(|| format!("Probing {}", device.name))?;
+        let (width, height) = monitors::pixels(device.display_id);
         if width == 0 || height == 0 {
-            return Err(anyhow!("{} reported an empty frame size", device.name));
+            return Err(anyhow!(
+                "显示器 {}（displayID={}）没有有效分辨率",
+                device.index,
+                device.display_id
+            ));
         }
         let frame_bytes = width as usize * height as usize * 4;
-        let input = format!("{}:none", device.index);
+        // The string form takes ffmpeg's "Capture screen N" branch, which maps
+        // N straight onto CGGetActiveDisplayList[N] without enumerating cameras
+        // — the numeric form depends on how many cameras AVFoundation happened
+        // to list, which is exactly what TCC can hide.
+        let input = format!("Capture screen {}:none", device.index);
         let args = [
             "-hide_banner".to_string(),
             "-nostdin".to_string(),
@@ -112,10 +119,11 @@ impl ScreenCapture {
                     if let Err(error) = stdout.read_exact(&mut frame) {
                         let mut detail = String::new();
                         let _ = stderr.read_to_string(&mut detail);
+                        let hint = "（若系统尚未授权，请在 系统设置 → 隐私与安全性 → 屏幕录制 与 相机 中勾选 AirCast Studio 并重启应用）";
                         let message = if detail.trim().is_empty() {
-                            format!("{error}")
+                            format!("{error}{hint}")
                         } else {
-                            format!("{}: {}", error, detail.trim())
+                            format!("{}: {}{hint}", error, detail.trim())
                         };
                         warn!("macOS capture ended: {message}");
                         let (lock, cvar) = &*thread_shared;
@@ -136,28 +144,11 @@ impl ScreenCapture {
             })
             .context("spawning capture reader")?;
 
+        let virtual_label =
+            crate::virtual_display::active_display_id() == Some(device.display_id);
+        let source = monitors::describe(&device, virtual_label);
         Ok(Self {
-            source: {
-                let mut source = CaptureSource {
-                    id: format!("screen:{}", device.index),
-                    label: device.name,
-                    adapter: "AVFoundation".to_string(),
-                    width,
-                    height,
-                    x: 0,
-                    y: 0,
-                    primary: selector.is_none(),
-                    rotation: 0,
-                    driver: "AVFoundation".to_string(),
-                    virtual_display: false,
-                };
-                if let Some(active) = crate::virtual_display::active_source() {
-                    if active.id == source.id {
-                        source = active;
-                    }
-                }
-                source
-            },
+            source,
             width,
             height,
             shared,

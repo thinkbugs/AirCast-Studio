@@ -66,7 +66,6 @@ extern "C" {
         master_display: u32,
     ) -> i32;
     fn CGCompleteDisplayConfiguration(config: *mut c_void, option: u32) -> i32;
-    fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayPixelsWide(display: u32) -> usize;
     fn CGDisplayPixelsHigh(display: u32) -> usize;
     /// The display this one mirrors, or 0 (`kCGNullDirectDisplay`) when it is
@@ -157,27 +156,6 @@ fn main_dispatch_queue() -> Result<*mut c_void, String> {
         };
         Err(format!("无法解析主线程队列（_dispatch_main_q）：{detail}"))
     }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CGPoint {
-    x: f64,
-    y: f64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CGSize {
-    width: f64,
-    height: f64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CGRect {
-    origin: CGPoint,
-    size: CGSize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -378,96 +356,37 @@ fn create_virtual_display(width: u32, height: u32, refresh: u32) -> Result<Creat
     })
 }
 
-fn screen_indices() -> Vec<u32> {
-    crate::capture::monitors::screen_devices()
-        .map(|devices| devices.iter().map(|device| device.index).collect())
-        .unwrap_or_default()
-}
-
-/// Wait for the AVFoundation screen list to contain the new display. WindowServer
-/// registers the display asynchronously, so the first listing can still be the
-/// old one.
-fn wait_for_new_screen(before: &[u32]) -> Option<u32> {
-    for _ in 0..20 {
-        if let Ok(devices) = crate::capture::monitors::screen_devices() {
-            if let Some(device) = devices.into_iter().find(|device| !before.contains(&device.index)) {
-                return Some(device.index);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    None
-}
-
-/// Wait until a released screen leaves the list before creating a new one, so
-/// WindowServer is not asked to juggle two virtual displays at once.
-fn wait_for_screen_gone(index: u32) {
-    for _ in 0..12 {
-        if !screen_indices().contains(&index) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-fn build_source(screen_index: u32, display_id: u32, width: u32, height: u32) -> CaptureSource {
-    let bounds = unsafe { CGDisplayBounds(display_id) };
-    // What the framebuffer actually came up as; the requested size when the
-    // query races WindowServer.
-    let (pixels_w, pixels_h) = unsafe { (CGDisplayPixelsWide(display_id), CGDisplayPixelsHigh(display_id)) };
-    let (real_w, real_h) = if pixels_w > 0 && pixels_h > 0 {
-        (pixels_w as u32, pixels_h as u32)
-    } else {
-        (width, height)
-    };
-    if real_w != width || real_h != height {
-        warn!(
-            "virtual display came up {real_w}x{real_h}, requested {width}x{height}"
-        );
-    }
-    CaptureSource {
-        id: format!("screen:{screen_index}"),
-        label: DISPLAY_NAME.to_string(),
-        adapter: "Virtual (CGVirtualDisplay)".to_string(),
-        width: real_w,
-        height: real_h,
-        x: bounds.origin.x as i32,
-        y: bounds.origin.y as i32,
-        primary: false,
-        rotation: 0,
-        driver: "CGVirtualDisplay".to_string(),
-        virtual_display: true,
-    }
-}
-
-fn create_active(width: u32, height: u32, refresh: u32, before: &[u32]) -> Result<Active> {
+fn create_active(width: u32, height: u32, refresh: u32) -> Result<Active> {
     let created = create_virtual_display(width, height, refresh)?;
-    let Some(screen_index) = wait_for_new_screen(before) else {
+    let Some(index) = wait_for_active_index(created.display_id) else {
         let pixels = unsafe {
             (
                 CGDisplayPixelsWide(created.display_id),
                 CGDisplayPixelsHigh(created.display_id),
             )
         };
-        let cg = cg_display_ids();
-        let cg_online = cg_online_ids();
-        let ffmpeg_list = match crate::capture::monitors::screen_devices() {
-            Ok(devices) => devices
-                .iter()
-                .map(|device| format!("{}={}", device.index, device.name))
-                .collect::<Vec<_>>()
-                .join(","),
-            Err(error) => format!("error: {error:#}"),
-        };
+        let active = crate::capture::monitors::active_display_ids();
+        let online = cg_online_ids();
         unsafe { release(created.display) };
         return Err(anyhow!(
-            "虚拟显示器已创建，但随包 ffmpeg 的屏幕列表里没有出现新屏（displayID={} pixels={}x{} cg_active={cg:?} cg_online={cg_online:?} ffmpeg=[{ffmpeg_list}] before={before:?}）",
+            "虚拟显示器已创建，但没有进入活动显示器列表（displayID={} pixels={}x{} cg_active={active:?} cg_online={online:?}）——当前图形会话下 WindowServer 没有挂载虚拟屏",
             created.display_id,
             pixels.0,
             pixels.1
         ));
     };
-    let source = build_source(screen_index, created.display_id, width, height);
+    let device = crate::capture::monitors::ScreenDevice {
+        index,
+        display_id: created.display_id,
+        name: format!("Capture screen {index}"),
+    };
+    let source = crate::capture::monitors::describe(&device, true);
+    if source.width != width || source.height != height {
+        warn!(
+            "virtual display came up {}x{}, requested {width}x{height}",
+            source.width, source.height
+        );
+    }
     info!(
         "virtual display created: displayID={} screen={} {}x{}@{} at {},{}",
         created.display_id, source.id, source.width, source.height, refresh, source.x, source.y
@@ -477,6 +396,35 @@ fn create_active(width: u32, height: u32, refresh: u32, before: &[u32]) -> Resul
         display_id: created.display_id,
         source,
     })
+}
+
+/// Wait for the new display to become an active CoreGraphics display and return
+/// its position in `CGGetActiveDisplayList` — the N ffmpeg's "Capture screen N"
+/// parses, so no second enumeration has to agree with this one.
+fn wait_for_active_index(display_id: u32) -> Option<u32> {
+    for _ in 0..24 {
+        if let Ok(devices) = crate::capture::monitors::screen_devices() {
+            if let Some(device) = devices
+                .into_iter()
+                .find(|device| device.display_id == display_id)
+            {
+                return Some(device.index);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    None
+}
+
+/// Wait until a released display leaves the active list before creating the
+/// replacement, so WindowServer is not asked to juggle two virtual displays.
+fn wait_for_display_gone(display_id: u32) {
+    for _ in 0..16 {
+        if !crate::capture::monitors::active_display_ids().contains(&display_id) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 fn status_of(state: &State) -> VirtualDisplayStatus {
@@ -508,9 +456,10 @@ fn status_of(state: &State) -> VirtualDisplayStatus {
     }
 }
 
-/// The virtual output, for the capture list to label and flag.
-pub(crate) fn active_source() -> Option<CaptureSource> {
-    lock().active.as_ref().map(|active| active.source.clone())
+/// The virtual display's CGDirectDisplayID while it is on, for the capture list
+/// to label that screen.
+pub(crate) fn active_display_id() -> Option<u32> {
+    lock().active.as_ref().map(|active| active.display_id)
 }
 
 pub fn enable_sync() -> Result<VirtualDisplayStatus, String> {
@@ -518,9 +467,8 @@ pub fn enable_sync() -> Result<VirtualDisplayStatus, String> {
     if state.active.is_some() {
         return Ok(status_of(&state));
     }
-    let before = screen_indices();
     let (width, height, refresh) = (state.width, state.height, state.refresh);
-    match create_active(width, height, refresh, &before) {
+    match create_active(width, height, refresh) {
         Ok(active) => {
             state.active = Some(active);
             Ok(status_of(&state))
@@ -535,19 +483,12 @@ pub fn enable_sync() -> Result<VirtualDisplayStatus, String> {
 pub fn disable_sync() -> Result<VirtualDisplayStatus, String> {
     let mut state = lock();
     if let Some(active) = state.active.take() {
-        let screen_index = active
-            .source
-            .id
-            .strip_prefix("screen:")
-            .and_then(|rest| rest.parse::<u32>().ok());
         info!(
             "virtual display {} released (displayID={})",
             active.source.id, active.display_id
         );
         unsafe { release(active.display) };
-        if let Some(index) = screen_index {
-            wait_for_screen_gone(index);
-        }
+        wait_for_display_gone(active.display_id);
     }
     Ok(status_of(&state))
 }
@@ -605,18 +546,10 @@ pub fn set_resolution(width: u32, height: u32) -> Result<DisplayMode> {
     state.width = width;
     state.height = height;
     if let Some(active) = state.active.take() {
-        let screen_index = active
-            .source
-            .id
-            .strip_prefix("screen:")
-            .and_then(|rest| rest.parse::<u32>().ok());
         unsafe { release(active.display) };
-        if let Some(index) = screen_index {
-            wait_for_screen_gone(index);
-        }
+        wait_for_display_gone(active.display_id);
         let refresh = state.refresh;
-        let before = screen_indices();
-        state.active = Some(create_active(width, height, refresh, &before)?);
+        state.active = Some(create_active(width, height, refresh)?);
     }
     Ok(DisplayMode {
         width,

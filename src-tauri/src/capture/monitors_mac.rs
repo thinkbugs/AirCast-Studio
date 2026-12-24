@@ -1,14 +1,16 @@
-//! macOS displays, enumerated through the ffmpeg that ships with the app.
+//! macOS displays, enumerated through CoreGraphics.
 //!
-//! macOS exposes screens to ffmpeg's AVFoundation input as `Capture screen N`
-//! video devices, numbered after the cameras in the same list. The list is the
-//! one AVFoundation gives every process; capture permission is only asked for
-//! when a frame is actually pulled.
+//! This is deliberately the same list ffmpeg's AVFoundation input uses: its
+//! `Capture screen N` device is `CGGetActiveDisplayList` entry N. Asking ffmpeg
+//! to list devices instead proved fragile on macOS — the bundled ffmpeg's
+//! `-list_devices` calls `AVCaptureDevice devicesWithMediaType:` and without
+//! camera TCC leaves it failing with "Input/output error" and no video section,
+//! which is what the app showed on a real Mac. CoreGraphics enumeration needs
+//! no permission and no subprocess, and `screen:{index}` stays the exact index
+//! ffmpeg parses from `Capture screen N`.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use serde::Serialize;
-use std::process::Command;
-use std::time::Duration;
 
 /// A screen a cast can be pointed at. Keep the shape in step with the Windows
 /// `CaptureSource` in `monitors.rs` — the frontend reads the same fields.
@@ -41,194 +43,160 @@ pub struct DisplayMode {
     pub current: bool,
 }
 
-/// A screen device as AVFoundation lists it: the index ffmpeg's `avfoundation`
-/// input addresses (`screen:<index>`) and the human name.
+/// A screen device: `index` is the position in `CGGetActiveDisplayList`, which
+/// is both the ffmpeg `Capture screen N` number and the id suffix in
+/// `screen:<index>`.
 #[derive(Debug, Clone)]
 pub struct ScreenDevice {
     pub index: u32,
+    pub display_id: u32,
     pub name: String,
 }
 
-fn ffmpeg() -> std::path::PathBuf {
-    ffmpeg_sidecar::paths::ffmpeg_path()
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
 }
 
-/// Run a short ffmpeg command and hand back everything it printed. Device
-/// listing prints to stderr and exits non-zero by design, so the status is not
-/// treated as a failure.
-fn run_ffmpeg(args: &[&str]) -> (bool, String) {
-    let mut command = Command::new(ffmpeg());
-    // Keep this in step with the invocation the CI smoke ran by hand: the
-    // device list is printed at the default log level, and adding `-nostdin`
-    // or an explicit level here made AVFoundation fail to enumerate.
-    command
-        .args(["-hide_banner"])
-        .args(args)
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    match command.output() {
-        Ok(output) => {
-            let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stdout));
-            (output.status.success(), text)
-        }
-        Err(error) => (false, error.to_string()),
-    }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
 }
 
-/// The screen entries in ffmpeg's AVFoundation device list, in index order.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGGetActiveDisplayList(max_displays: u32, active: *mut u32, count: *mut u32) -> i32;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayPixelsWide(display: u32) -> usize;
+    fn CGDisplayPixelsHigh(display: u32) -> usize;
+    fn CGDisplayBounds(display: u32) -> CGRect;
+}
+
+/// The active displays in the order ffmpeg indexes them.
+pub fn active_display_ids() -> Vec<u32> {
+    let mut ids = [0u32; 32];
+    let mut count = 0u32;
+    let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    if err != 0 {
+        return Vec::new();
+    }
+    ids[..(count as usize).min(ids.len())].to_vec()
+}
+
+pub fn pixels(display_id: u32) -> (u32, u32) {
+    let width = unsafe { CGDisplayPixelsWide(display_id) };
+    let height = unsafe { CGDisplayPixelsHigh(display_id) };
+    (width as u32, height as u32)
+}
+
+fn bounds(display_id: u32) -> (i32, i32) {
+    let rect = unsafe { CGDisplayBounds(display_id) };
+    (rect.origin.x as i32, rect.origin.y as i32)
+}
+
+fn main_display_id() -> u32 {
+    unsafe { CGMainDisplayID() }
+}
+
+/// The live screens in `CGGetActiveDisplayList` order.
 pub fn screen_devices() -> Result<Vec<ScreenDevice>> {
-    let (_ok, text) = run_ffmpeg(&[
-        "-f",
-        "avfoundation",
-        "-list_devices",
-        "true",
-        "-i",
-        "",
-    ]);
-    let mut devices = Vec::new();
-    for line in text.lines() {
-        // `[AVFoundation indev @ 0x…] [1] Capture screen 0`
-        let Some(body) = line.split("] ").last() else {
-            continue;
-        };
-        if !body.trim_start().starts_with('[') {
-            continue;
-        }
-        let Some(close) = body.find("] ") else {
-            continue;
-        };
-        let Ok(index) = body[1..close].trim().parse::<u32>() else {
-            continue;
-        };
-        let name = body[close + 2..].trim().to_string();
-        if name.starts_with("Capture screen") {
-            devices.push(ScreenDevice { index, name });
-        }
+    let ids = active_display_ids();
+    if ids.is_empty() {
+        return Err(anyhow!("CoreGraphics 没有返回任何活动显示器"));
     }
-    if devices.is_empty() {
-        return Err(anyhow!(
-            "AVFoundation 没有列出任何屏幕（ffmpeg 输出：{}）",
-            text.lines().rev().take(3).collect::<Vec<_>>().join(" | ")
-        ));
-    }
-    Ok(devices)
-}
-
-/// Resolve a persisted source id (`screen:<index>`) to the live device.
-pub fn resolve_device(selector: Option<&str>) -> Result<ScreenDevice> {
-    let devices = screen_devices()?;
-    let wanted = match selector {
-        None => return Ok(devices[0].clone()),
-        Some(raw) => raw
-            .strip_prefix("screen:")
-            .and_then(|rest| rest.parse::<u32>().ok()),
-    };
-    let Some(wanted) = wanted else {
-        return Ok(devices[0].clone());
-    };
-    devices
-        .iter()
-        .find(|device| device.index == wanted)
-        .cloned()
-        .ok_or_else(|| {
-            let known: Vec<String> = devices
-                .iter()
-                .map(|device| format!("screen:{}", device.index))
-                .collect();
-            anyhow!(
-                "显示器 {selector:?} 已不存在，当前可用：{}",
-                known.join("、")
-            )
-        })
-}
-
-/// The geometry of a screen device, read from the one-line stream header
-/// ffmpeg prints when it opens the device.
-pub fn probe_size(device_index: u32) -> Result<(u32, u32)> {
-    let input = format!("{device_index}:none");
-    let (_ok, text) = run_ffmpeg(&[
-        "-f",
-        "avfoundation",
-        "-capture_cursor",
-        "1",
-        "-i",
-        &input,
-        "-frames:v",
-        "1",
-        "-f",
-        "null",
-        "-",
-    ]);
-    let (width, height) = parse_stream_size(&text).ok_or_else(|| {
-        anyhow!(
-            "读取显示器 {} 的分辨率失败（ffmpeg 输出：{}）",
-            device_index,
-            text.lines().rev().take(4).collect::<Vec<_>>().join(" | ")
-        )
-    })?;
-    Ok((width, height))
-}
-
-/// Pull `WxH` out of the `Stream #0:0: Video: …` line ffmpeg prints for the
-/// device, so a probe never depends on the screen actually rendering a frame.
-pub fn parse_stream_size(text: &str) -> Option<(u32, u32)> {
-    for line in text.lines() {
-        if !line.contains("Stream #") || !line.contains("Video:") {
-            continue;
-        }
-        for token in line.split(|c: char| c == ',' || c.is_whitespace()) {
-            let token = token.trim();
-            let Some((w, h)) = token.split_once('x') else {
-                continue;
-            };
-            let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) else {
-                continue;
-            };
-            if (320..=15360).contains(&w) && (200..=8640).contains(&h) {
-                return Some((w, h));
-            }
-        }
-    }
-    None
-}
-
-/// The live screens as capture sources. Size probing runs lazily under a short
-/// cache so `list_capture_sources` is cheap when the Settings page opens.
-pub fn list() -> Result<Vec<CaptureSource>> {
-    let devices = screen_devices()?;
-    let active_virtual = crate::virtual_display::active_source();
-    Ok(devices
+    Ok(ids
         .into_iter()
         .enumerate()
-        .map(|(position, device)| {
-            // Our own virtual screen gets its real label, geometry and the
-            // virtual_display flag from the module that created it.
-            if let Some(virtual_source) = &active_virtual {
-                if virtual_source.id == format!("screen:{}", device.index) {
-                    return virtual_source.clone();
-                }
-            }
-            let (width, height) = probe_size(device.index).unwrap_or((0, 0));
-            CaptureSource {
-                id: format!("screen:{}", device.index),
-                label: device.name.clone(),
-                adapter: "AVFoundation".to_string(),
-                width,
-                height,
-                x: 0,
-                y: 0,
-                primary: position == 0,
-                rotation: 0,
-                driver: "ScreenCaptureKit / AVFoundation".to_string(),
-                virtual_display: false,
-            }
+        .map(|(position, display_id)| ScreenDevice {
+            index: position as u32,
+            display_id,
+            name: format!("Capture screen {position}"),
         })
+        .collect())
+}
+
+/// Resolve a persisted source id (`screen:<index>`) to the live device. `None`
+/// means the primary display. A display that disappeared falls back to the
+/// primary display, matching the Windows path's deliberate fallback.
+pub fn resolve_device(selector: Option<&str>) -> Result<ScreenDevice> {
+    let devices = screen_devices()?;
+    let main_id = main_display_id();
+    let primary = devices
+        .iter()
+        .find(|device| device.display_id == main_id)
+        .unwrap_or(&devices[0])
+        .clone();
+    let Some(raw) = selector else {
+        return Ok(primary);
+    };
+    let wanted = raw
+        .strip_prefix("screen:")
+        .and_then(|rest| rest.parse::<u32>().ok());
+    match wanted.and_then(|index| devices.iter().find(|device| device.index == index)) {
+        Some(device) => Ok(device.clone()),
+        None => Ok(primary),
+    }
+}
+
+/// The CaptureSource describe for a live device. Our own virtual screen gets
+/// its label and `virtual_display` flag from the module that created it.
+pub fn describe(device: &ScreenDevice, virtual_label: bool) -> CaptureSource {
+    let (width, height) = pixels(device.display_id);
+    let (x, y) = bounds(device.display_id);
+    let primary = device.display_id == main_display_id();
+    if virtual_label {
+        CaptureSource {
+            id: format!("screen:{}", device.index),
+            label: "AirCast Studio 扩展屏".to_string(),
+            adapter: "Virtual (CGVirtualDisplay)".to_string(),
+            width,
+            height,
+            x,
+            y,
+            primary: false,
+            rotation: 0,
+            driver: "CGVirtualDisplay".to_string(),
+            virtual_display: true,
+        }
+    } else {
+        CaptureSource {
+            id: format!("screen:{}", device.index),
+            label: if primary {
+                "主屏幕".to_string()
+            } else {
+                format!("显示器 {}", device.index + 1)
+            },
+            adapter: "CGDisplay".to_string(),
+            width,
+            height,
+            x,
+            y,
+            primary,
+            rotation: 0,
+            driver: "AVFoundation".to_string(),
+            virtual_display: false,
+        }
+    }
+}
+
+/// The live screens as capture sources, in ffmpeg's index order.
+pub fn list() -> Result<Vec<CaptureSource>> {
+    let devices = screen_devices()?;
+    let virtual_id = crate::virtual_display::active_display_id();
+    Ok(devices
+        .iter()
+        .map(|device| describe(device, virtual_id == Some(device.display_id)))
         .collect())
 }
 
@@ -240,46 +208,26 @@ pub fn set_resolution(_device: &str, _width: u32, _height: u32) -> Result<Displa
     Err(anyhow!("macOS 不支持由本程序切换显示器分辨率"))
 }
 
-#[allow(dead_code)]
-pub fn probe_timeout() -> Duration {
-    Duration::from_secs(8)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn stream_header_size_is_read_from_the_bgra_line() {
-        let text = "[AVFoundation indev @ 0x7f8] Stream #0:0: Video: rawvideo (BGRA / 0x41524742), bgra, 3456x2234, 30 fps, 1000k tbn\n";
-        assert_eq!(parse_stream_size(text), Some((3456, 2234)));
+    fn selector_index_parses_and_falls_back() {
+        let parse = |selector: &str| {
+            selector
+                .strip_prefix("screen:")
+                .and_then(|rest| rest.parse::<u32>().ok())
+        };
+        assert_eq!(parse("screen:2"), Some(2));
+        assert_eq!(parse("display2"), None);
     }
 
     #[test]
-    fn device_list_ignores_cameras_and_audio() {
-        let text = "\
-[AVFoundation indev @ 0x1] AVFoundation video devices:
-[AVFoundation indev @ 0x1] [0] FaceTime HD Camera
-[AVFoundation indev @ 0x1] [1] Capture screen 0
-[AVFoundation indev @ 0x1] [2] Capture screen 1
-[AVFoundation indev @ 0x1] AVFoundation audio devices:
-[AVFoundation indev @ 0x1] [0] MacBook Pro Microphone
-";
-        let devices: Vec<ScreenDevice> = text
-            .lines()
-            .filter_map(|line| {
-                let body = line.split("] ").last()?;
-                if !body.trim_start().starts_with('[') {
-                    return None;
-                }
-                let close = body.find("] ")?;
-                let index = body[1..close].trim().parse::<u32>().ok()?;
-                let name = body[close + 2..].trim().to_string();
-                name.starts_with("Capture screen").then_some(ScreenDevice { index, name })
-            })
-            .collect();
-        assert_eq!(devices.len(), 2);
-        assert_eq!(devices[0].index, 1);
-        assert_eq!(devices[1].name, "Capture screen 1");
+    fn frame_geometry_comes_from_core_graphics() {
+        // Type sanity for the repr(C) structs crossing the FFI boundary.
+        assert_eq!(std::mem::size_of::<CGPoint>(), 16);
+        assert_eq!(std::mem::size_of::<CGSize>(), 16);
+        assert_eq!(std::mem::size_of::<CGRect>(), 32);
     }
 }

@@ -178,7 +178,7 @@ AirPlay 互操作需要 HORIZON 接收端在镜像页在线（RAOP 音频 + AirP
 macOS（Apple Silicon，13.3 及以上）由 GitHub Actions 的 `macos-26` 任务构建，产出 `.app` 与 `.dmg`（ad-hoc 签名、未公证）。
 
 - **首次打开**：右键「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/AirCast Studio.app"`。
-- **发送端**：屏幕采集走随包 ffmpeg 的 AVFoundation 屏幕输入（首次投屏会请求「屏幕录制」权限，需在 系统设置 → 隐私与安全性 → 屏幕录制 中勾选并重启 App）；编码优先 `h264_videotoolbox`，其次 `libx264`；FairPlay helper 为同一份 Go 源码的 macOS 构建。
+- **发送端**：显示器列表与分辨率直接查询 CoreGraphics（`CGGetActiveDisplayList`，与 ffmpeg 的 `Capture screen N` 同源），采集输入使用字符串形式 `Capture screen N:none`（不依赖摄像头枚举）；屏幕采集需要「屏幕录制」权限（系统设置 → 隐私与安全性 → 屏幕录制，授权后重启 App），ffmpeg 首次运行还可能询问「摄像头」权限（仅用于 AVFoundation 枚举视频设备，不录制画面），两者都请允许。编码优先 `h264_videotoolbox`，其次 `libx264`；FairPlay helper 为同一份 Go 源码的 macOS 构建。
 - **扩展屏（macOS）**：设置 → 扩展屏 启用后，应用内通过私有 CoreGraphics `CGVirtualDisplay` 创建一块名为「AirCast Studio 扩展屏」的虚拟显示器（不需要安装驱动，退出应用即移除）；投屏时在「投屏」页选择它即可。分辨率可选 720p / 1080p / 1440p / 4K / 超宽，按 1× 输出（物理像素 = 所选分辨率）。该 API 属私有接口，未来系统升级可能失效；冒烟结果见 `docs/TEST-REPORT-macos-build.md`。
 - **AirPlay 接收**：mDNS 5353 与系统 mDNSResponder 通过 `SO_REUSEPORT` 共享；若系统自带 AirPlay 接收器占用 5000 端口，会自动改用随机 RTSP 端口并在 mDNS 广播实际端口。
 - **已知缺口**：

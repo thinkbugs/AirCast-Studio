@@ -12,5 +12,7 @@
   </array>
   <key>NSMicrophoneUsageDescription</key>
   <string>仅在启用音频采集时访问音频输入设备。</string>
+  <key>NSCameraUsageDescription</key>
+  <string>内置的屏幕采集组件（ffmpeg AVFoundation）在枚举视频设备时会访问摄像头接口；本应用不录制摄像头画面。</string>
 </dict>
 </plist>
