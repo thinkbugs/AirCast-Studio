@@ -128,6 +128,16 @@ impl MediaServer {
             while running.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((sock, addr)) => {
+                        // On macOS/BSD an accepted socket inherits the listener's
+                        // O_NONBLOCK flag. The accept loop needs a non-blocking
+                        // listener, but the handler needs blocking writes: with
+                        // O_NONBLOCK, `write_all` returns EAGAIN as soon as the
+                        // send buffer fills, truncating a multi-megabyte file at
+                        // the first ~256 KB.
+                        if let Err(e) = sock.set_nonblocking(false) {
+                            warn!("media server could not make {addr} blocking: {e}");
+                            continue;
+                        }
                         let (files, bytes, requests) =
                             (Arc::clone(&files), Arc::clone(&bytes), Arc::clone(&requests));
                         std::thread::spawn(move || {
@@ -411,6 +421,7 @@ fn stream_file(
         format!("Content-Type: {}", file.mime),
         "Accept-Ranges: bytes".to_string(),
         format!("Content-Length: {}", span.len()),
+        "Connection: close".to_string(),
     ];
     if partial {
         extra.push(format!(
@@ -933,4 +944,32 @@ mod tests {
         let head = String::from_utf8_lossy(&raw).into_owned();
         assert!(head.starts_with("HTTP/1.1 405"), "{head}");
     }
+
+    #[test]
+    fn a_nonblocking_accept_loop_serves_a_large_file_completely() {
+        let content = vec![0x5au8; 4 * 1024 * 1024];
+        let path = temp_file("large.mp4", &content);
+        let server = MediaServer::start().expect("media server");
+        let offered = server.offer(&path).expect("offer");
+        server.serve();
+        let mut sock = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let request = format!(
+            "GET /m/{}.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            offered.id
+        );
+        sock.write_all(request.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        sock.read_to_end(&mut raw).unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]);
+        let body = &raw[split + 4..];
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(head.contains(&format!("Content-Length: {}", content.len())), "{head}");
+        assert_eq!(body.len(), content.len(), "response was truncated");
+        assert!(body.iter().all(|b| *b == 0x5a));
+        server.stop();
+        let _ = std::fs::remove_file(&path);
+    }
+
 }

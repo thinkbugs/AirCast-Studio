@@ -267,3 +267,21 @@ Windows 验证机屏幕为 1920×1080，macOS 主屏为 Retina 3456×2234。iMac
 - 窗口与画面证据：`CGWindowListCopyWindowInfo` 显示播放窗口 `layer=25`、`onscreen=1`、bounds `1728×1117` 点（即主屏 `3456×2234` 物理像素）；播出中 `screencapture -l` 截取窗口为 testsrc2 彩条与移动方块，时码 `00:00:01.600 / 48`，16:9 画面带上下黑边，确认 AVPlayer 真实解码渲染而非仅状态推进。
 - 单测：`cargo test --release --lib receiver::player` 2/2 通过（启动空闲、非法 seek 拒绝）。
 - 注意：`cargo test` 下 `show_video=false` 走无窗口路径（不依赖 main run loop）；带窗口路径只在有 NSApplication run loop 的应用/真机环境启用。
+
+
+### 9. DLNA 投送卡在缓冲（媒体服务器非阻塞套接字截断）+ 错误显示 `[object Object]`
+
+真机反馈：macOS 上从「媒体投送」把本地 MP4 投给另一台 AirCast DLNA 接收端，接收端一直 `TRANSITIONING (Loading)`，发送端只送出约 586 B，界面报 `播放: [object Object]`。
+
+根因：
+1. `src-tauri/src/upnp/media_server.rs` 为了让接受循环可轮询，对 `TcpListener` 调用了 `set_nonblocking(true)`。在 macOS/BSD 上 `accept()` 得到的连接会**继承** `O_NONBLOCK`；`stream_file()` 的 `write_all()` 在发送缓冲区填满后返回 `EAGAIN (os error 35)`，线程提前结束并关闭连接，响应被截断（本地 curl 复现：200 / 声明 `Content-Length: 23225593`，实际只收到 327212 B；AVPlayer 约在 2.4 s 处停住并报 `-1005 The network connection was lost`）。
+2. 前端 `Media.tsx` 的 `run()` 用模板字符串插值 Tauri 的结构化错误对象 `{ message }`，显示成 `[object Object]`。
+
+修复：
+- `media_server.rs`：`accept()` 后显式 `sock.set_nonblocking(false)`，并在 `stream_file()` 响应中补 `Connection: close`；新增回归测试 `a_nonblocking_accept_loop_serves_a_large_file_completely`（4 MB 文件必须完整读完）。
+- `receiver/dlna.rs`：DMR 接受连接后同样切回阻塞模式，避免分片到达的请求被当成 `WouldBlock`。
+- `Media.tsx`：新增 `errorText()` 解包 `{ message }` 并用于所有媒体/投送/播放按钮错误提示。
+
+验证（本机 lib 单测 + 真机探针）：
+- `cargo test --release --lib upnp::media_server`：17/17 通过（含新增大文件回归）。
+- 用真实用户文件 `/Users/mylink/Movies/智能剪辑端到端验证 2.mp4`（22 MB、15 s、1080×1920 H.264 + AAC）通过修复后的 `MediaServer` 提供 HTTP：`curl` 完整下载 23,225,593 B 与源文件逐字节一致；Swift `AVPlayer` 连续播放到 13.8 s（`timeControlStatus=Playing`，无错误），不再卡在 2.4 s。

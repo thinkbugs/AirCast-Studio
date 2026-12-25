@@ -423,6 +423,10 @@ impl Server {
                 match self.listener.accept() {
                     Ok((stream, peer)) => {
                         trace(|| format!("accept {}", peer.port()));
+                        // On macOS/BSD accepted sockets inherit the listener's
+                        // O_NONBLOCK, which turns a request whose headers arrive
+                        // in a second packet into an immediate WouldBlock.
+                        let _ = stream.set_nonblocking(false);
                         self.handle(stream)
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,

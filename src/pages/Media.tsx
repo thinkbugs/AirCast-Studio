@@ -4,6 +4,22 @@ import FirewallHelp from "../components/FirewallHelp";
 import type { CastStatus, OfferedFile, RendererInfo } from "../types";
 import { castStateLabel } from "../labels";
 
+/** Tauri serializes a structured command error as an object like { message }.
+ *  Interpolating that directly shows "[object Object]"; unwrap the message. */
+function errorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return String(error);
+    }
+  }
+  return String(error);
+}
+
 interface MediaProps {
   /** Failures are shown in the window-wide bar the app already owns. */
   onError: (message: string) => void;
@@ -41,7 +57,7 @@ export default function Media({ onError }: MediaProps) {
         return list.find((r) => r.castable)?.id ?? null;
       });
     } catch (e) {
-      onError(String(e));
+      onError(errorText(e));
     }
   }
 
@@ -101,7 +117,7 @@ export default function Media({ onError }: MediaProps) {
     try {
       return await fn();
     } catch (e) {
-      onError(`${label}: ${e}`);
+      onError(`${label}: ${errorText(e)}`);
       return null;
     } finally {
       setBusy(null);
@@ -119,7 +135,7 @@ export default function Media({ onError }: MediaProps) {
           : (list.find((r) => r.castable)?.id ?? null),
       );
     } catch (e) {
-      onError(`扫描失败：${e}`);
+      onError(`扫描失败：${errorText(e)}`);
     }
     setScanning(false);
   }
