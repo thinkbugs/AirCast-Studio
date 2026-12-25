@@ -187,6 +187,13 @@ export default function Receiver() {
     });
   }
 
+  function hideDlna() {
+    return run("正在收起…", async () => {
+      await invoke("dlna_hide");
+      setNotice("DLNA 画面已收起；再次点「放到扩展屏」可重新显示");
+    });
+  }
+
   function stopDlna() {
     return run("正在下线…", async () => {
       await invoke("dlna_stop");
@@ -534,6 +541,9 @@ export default function Receiver() {
               <>
                 <button className="btn soft" onClick={() => void showDlna()} disabled={!!busy}>
                   {busy ?? "放到扩展屏"}
+                </button>
+                <button className="btn ghost" onClick={() => void hideDlna()} disabled={!!busy}>
+                  收起画面
                 </button>
                 <button className="btn danger" onClick={() => void stopDlna()} disabled={!!busy}>
                   {busy ?? "下线渲染器"}

@@ -499,6 +499,15 @@ impl Receivers {
         Ok(status)
     }
 
+    pub fn hide_dlna(&self) -> Result<(), String> {
+        let slot = self.lock_dlna()?;
+        let runtime = slot.as_ref().ok_or_else(|| "DLNA 渲染器未开启".to_string())?;
+        runtime
+            .dmr
+            .hide_video()
+            .map_err(|e| format!("无法收起 DLNA 画面：{e}"))
+    }
+
     pub fn stop_dlna(&self) -> Result<(), String> {
         let runtime = self.lock_dlna()?.take();
         if let Some(mut runtime) = runtime {

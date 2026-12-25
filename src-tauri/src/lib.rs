@@ -39,7 +39,7 @@ use commands::{
         receiver_stage_state,
         receiver_start, receiver_status, receiver_stop, set_receiver_settings,
         browser_code, browser_keyframe, browser_preview, browser_preview_stop, browser_start,
-        browser_status, browser_stop, dlna_monitor, dlna_start, dlna_status, dlna_stop,
+        browser_status, browser_stop, dlna_hide, dlna_monitor, dlna_start, dlna_status, dlna_stop,
     },
     transfer::{
         transfer_open_dir, transfer_peers, transfer_pick_dir, transfer_pick_file,
@@ -225,6 +225,7 @@ pub fn run_app() {
             browser_keyframe,
             dlna_start,
             dlna_monitor,
+            dlna_hide,
             dlna_stop,
             dlna_status,
             transfer_start,

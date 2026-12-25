@@ -294,6 +294,13 @@ fn monitor_rect(app: &AppHandle, requested: Option<usize>) -> Option<(i32, i32, 
     ))
 }
 
+/// Hide the renderer's video window without taking the renderer offline; a new
+/// cast (or "放到扩展屏") brings the picture back.
+#[tauri::command]
+pub async fn dlna_hide(receivers: State<'_, Receivers>) -> Result<(), String> {
+    receivers.hide_dlna()
+}
+
 #[tauri::command]
 pub async fn dlna_stop(receivers: State<'_, Receivers>) -> Result<(), String> {
     receivers.stop_dlna()?;

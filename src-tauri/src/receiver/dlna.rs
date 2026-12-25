@@ -279,6 +279,11 @@ impl Dmr {
         self.transport.bounds(rect)
     }
 
+    /// Hide the player's video window while keeping the renderer advertised.
+    pub fn hide_video(&self) -> CastResult<()> {
+        self.transport.hide_video()
+    }
+
     /// Why SSDP is not running, if it is not. The HTTP endpoints can be fine.
     pub fn ssdp_error(&self) -> Option<&str> {
         self.ssdp_error.as_deref()

@@ -153,6 +153,10 @@ pub trait Transport: Send + Sync {
     fn bounds(&self, _rect: (i32, i32, i32, i32)) -> CastResult<()> {
         Ok(())
     }
+    /// Hide the player's own video window without stopping playback.
+    fn hide_video(&self) -> CastResult<()> {
+        Ok(())
+    }
 }
 
 enum Command {
@@ -165,6 +169,7 @@ enum Command {
     Mute(bool),
     Present(Option<(i32, i32, i32, i32)>),
     Bounds((i32, i32, i32, i32)),
+    Hide,
     Quit,
 }
 
@@ -480,6 +485,10 @@ impl Transport for MediaEngineTransport {
     fn bounds(&self, rect: (i32, i32, i32, i32)) -> CastResult<()> {
         self.send(Command::Bounds(rect))
     }
+
+    fn hide_video(&self) -> CastResult<()> {
+        self.send(Command::Hide)
+    }
 }
 
 impl Drop for MediaEngineTransport {
@@ -781,6 +790,11 @@ fn pump(
                                 && still.is_none()
                                 && matches!(intent, Intent::Loaded | Intent::Playing | Intent::Paused);
                             cover_monitor(hwnd, rect, video);
+                        }
+                    }
+                    Command::Hide => {
+                        if !embedded {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
                         }
                     }
                     Command::Quit => quit = true,

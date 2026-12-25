@@ -107,6 +107,10 @@ pub trait Transport: Send + Sync {
     fn bounds(&self, _rect: (i32, i32, i32, i32)) -> CastResult<()> {
         Ok(())
     }
+    /// Hide the player's own video window without stopping playback.
+    fn hide_video(&self) -> CastResult<()> {
+        Ok(())
+    }
 }
 
 /// Why the renderer cannot play on a platform without AVFoundation.
@@ -531,6 +535,7 @@ enum Command {
     Mute(bool),
     Bounds((i32, i32, i32, i32)),
     Present(Option<(i32, i32, i32, i32)>),
+    Hide,
     Quit,
 }
 
@@ -635,6 +640,10 @@ impl Transport for MediaEngineTransport {
     fn bounds(&self, rect: (i32, i32, i32, i32)) -> CastResult<()> {
         self.send(Command::Bounds(rect))
     }
+
+    fn hide_video(&self) -> CastResult<()> {
+        self.send(Command::Hide)
+    }
 }
 
 impl Drop for MediaEngineTransport {
@@ -698,6 +707,8 @@ fn player_thread(
     let mut volume = 0.5f64;
     let mut muted = false;
     let mut problem: Option<String> = None;
+    let mut ended = false;
+    let mut hidden_on_error = false;
     let mut quit = false;
 
     while !quit {
@@ -719,6 +730,8 @@ fn player_thread(
                     match command {
                         Command::Load(source) => {
                             problem = None;
+                            ended = false;
+                            hidden_on_error = false;
                             position = 0.0;
                             duration = 0.0;
                             if is_still_image(&source) {
@@ -754,11 +767,13 @@ fn player_thread(
                                         problem = Some(error);
                                         uri = Some(source);
                                         intent = Intent::Idle;
+                                        hide_window(&ui);
                                     }
                                 }
                             }
                         }
                         Command::Play => {
+                            ended = false;
                             if still.is_some() {
                                 intent = Intent::Playing;
                             } else {
@@ -770,6 +785,9 @@ fn player_thread(
                                     let _: () = msg_send![ui.player, play];
                                 }
                                 intent = Intent::Playing;
+                                if show_video {
+                                    apply_window(&ui, bounds, true);
+                                }
                             }
                         }
                         Command::Pause => {
@@ -789,11 +807,17 @@ fn player_thread(
                             }
                             position = 0.0;
                             intent = Intent::Stopped;
+                            ended = false;
+                            hide_window(&ui);
                         }
                         Command::Seek(seconds) => {
                             if still.is_none() {
                                 unsafe { seek_player(ui.player, seconds) };
                                 position = seconds;
+                                ended = false;
+                                if show_video {
+                                    apply_window(&ui, bounds, true);
+                                }
                             }
                         }
                         Command::Volume(value) => {
@@ -812,6 +836,8 @@ fn player_thread(
                             bounds = Some(rect);
                             let visible = show_video
                                 && still.is_none()
+                                && problem.is_none()
+                                && !ended
                                 && matches!(
                                     intent,
                                     Intent::Loaded | Intent::Playing | Intent::Paused
@@ -819,6 +845,7 @@ fn player_thread(
                             apply_window(&ui, bounds, visible);
                         }
                         Command::Present(_) => {}
+                        Command::Hide => hide_window(&ui),
                         Command::Quit => {
                             quit = true;
                             break;
@@ -878,7 +905,7 @@ fn player_thread(
                 }
                 let time_control: isize = msg_send![player, timeControlStatus];
                 let rate: f32 = msg_send![player, rate];
-                let ended = matches!(intent, Intent::Playing)
+                let reached_end = matches!(intent, Intent::Playing)
                     && duration > 0.0
                     && position >= duration - 0.25
                     && time_control == 0
@@ -886,7 +913,7 @@ fn player_thread(
 
                 phase = if problem.is_some() {
                     Phase::Error
-                } else if ended {
+                } else if reached_end {
                     Phase::Ended
                 } else {
                     match intent {
@@ -910,6 +937,14 @@ fn player_thread(
                         }
                     }
                 };
+            }
+            if phase == Phase::Ended && !ended {
+                ended = true;
+                hide_window(&ui);
+            }
+            if phase == Phase::Error && !hidden_on_error {
+                hidden_on_error = true;
+                hide_window(&ui);
             }
             PlaybackState {
                 phase,

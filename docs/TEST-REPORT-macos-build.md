@@ -285,3 +285,18 @@ Windows 验证机屏幕为 1920×1080，macOS 主屏为 Retina 3456×2234。iMac
 验证（本机 lib 单测 + 真机探针）：
 - `cargo test --release --lib upnp::media_server`：17/17 通过（含新增大文件回归）。
 - 用真实用户文件 `/Users/mylink/Movies/智能剪辑端到端验证 2.mp4`（22 MB、15 s、1080×1920 H.264 + AAC）通过修复后的 `MediaServer` 提供 HTTP：`curl` 完整下载 23,225,593 B 与源文件逐字节一致；Swift `AVPlayer` 连续播放到 13.8 s（`timeControlStatus=Playing`，无错误），不再卡在 2.4 s。
+
+
+### 10. DLNA 播放结束后无边框窗口停留在屏幕上且无法关闭
+
+真机反馈：DLNA 视频播放结束后，接收端画面窗口一直存在且没有关闭入口。
+
+原因：macOS 播放器的 `AVPlayerView` 窗口是无边框全屏窗口（无标题栏关闭按钮），原实现到达 `Ended`/`Stop`/`Error` 后只更新状态，从不隐藏窗口；Windows 版本的双击收起手势也没有在 macOS 实现。
+
+修复：
+- `player_mac.rs`：到达 `Ended`、`Stop`、`Error` 时自动隐藏播放窗口；再次 `Load`/`Play`/`Seek` 或切换显示器时按条件重新显示；新增 `Command::Hide`/`Transport::hide_video()`。
+- `dlna.rs` / `runtime.rs` / `commands/receiver.rs` / `lib.rs`：新增 `Dmr::hide_video` 与 Tauri 命令 `dlna_hide`；Windows 播放器同步支持 `hide_video()`（隐藏独立窗口）。
+- `Receiver.tsx`：DLNA 卡片新增「收起画面」按钮，可在播放中随时隐藏播放窗口而保持渲染器在线；再次投送或「放到扩展屏」会重新显示。
+
+真机验证（临时探测程序，已删除；macOS 27.3）：
+- 播放 6 s 测试 MP4：`PLAYING` 时 `CGWindowListCopyWindowInfo` 看到 1 个播放窗口；进入 `ENDED` 后窗口数为 0；重新 `Load+Play` 后恢复为 1；调用 `hide_video()` 后为 0；再次播放后 `Stop` 再次变为 0。全部阶段均通过。
